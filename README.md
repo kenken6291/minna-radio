@@ -1,7 +1,15 @@
-# NEON WAVE RADIO（minna-radio）v1.7.0
+# NEON WAVE RADIO（minna-radio）v1.8.0
 
 AI DJ がしゃべるラジオ／ポッドキャスト／音声SNS。
 GitHub Pages + Google Apps Script + スプレッドシート + Google Drive + Gemini API。
+
+## v1.8.0 の変更点
+
+- **Geminiモデルの選択**：右上のユーザー名 →「設定」→「AIモデル」で、台本・曲間トーク・AIとの対話などの文章づくりに使うモデルを選べます（自動モード／4 Hydrogen／4 Neon／4 Carbon／4 Argon／3.8 Flash／3.5 Flash）。選択はこの端末に保存。
+- 選んだモデルが使えない（該当なし・混雑・1日の上限）ときは、GAS 側で汎用の最新モデル（gemini-flash-latest → gemini-4-hydrogen → gemini-3.8-flash → gemini-3.5-flash）へ自動で切り替え、画面にお知らせします。
+- 選択肢は config.js の `GEMINI_MODEL_OPTIONS`、既定値は `GEMINI_MODEL`（空＝自動）で変更できます。
+- 音声合成（TTS）は従来どおりスクリプトプロパティ `GEMINI_TTS_MODEL`（既定 gemini-3.8-flash-tts）を使います。
+- スクリプトプロパティ `GEMINI_TEXT_MODEL` は「自動」を選んだときの行き先になります（未設定なら汎用の最新）。
 
 ## v1.7.0 の変更点
 

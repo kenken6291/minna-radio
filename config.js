@@ -6,7 +6,7 @@
  */
 const CONFIG = {
   APP_NAME: "NEON WAVE RADIO",
-  VERSION: "1.7.0",
+  VERSION: "1.8.0",
 
   // GAS Web アプリの URL（デプロイ後に貼り替え）
   GAS_URL: "https://script.google.com/macros/s/AKfycbw_aR-6dDuVc0mjwSHuHzynUnNM27i1CqOy2ayHE_VEpCIb1sYNQGndBLf9yQM4zu65/exec",
@@ -43,6 +43,24 @@ const CONFIG = {
   SESSION_KEY: "nwr_session",
   PREFS_KEY: "nwr_prefs",
   PENDING_KEY: "nwr_pending",   // 共有リンク・招待リンクを、ログインが終わるまで覚えておく
+
+  // ===== AI（Gemini）モデル =====
+  // 既定のモデル（画面で選ばなかった時に使う）。空文字 "" = 自動（汎用の最新）
+  GEMINI_MODEL: "",
+  // 画面で選んだモデルを保存するキー（この端末だけ）
+  MODEL_KEY: "nwr_gemini_model",
+  // 画面「設定 → AIモデル」の選択肢（value が API のモデルID）
+  // ※台本・曲間トーク・AIとの対話などの文章づくりに使います（音声合成TTSは GAS 側の設定のまま）
+  // ※選んだモデルが使えない（廃止・未公開・混雑・上限）ときは、GAS 側で汎用の最新モデルへ自動で切り替わります
+  GEMINI_MODEL_OPTIONS: [
+    { value: "",                  label: "自動モード（汎用の最新）" },
+    { value: "gemini-4-hydrogen", label: "4 Hydrogen（日々の暮らしをサポート）" },
+    { value: "gemini-4-neon",     label: "4 Neon（Deeper analysis）" },
+    { value: "gemini-4-carbon",   label: "4 Carbon（Code & complex work）" },
+    { value: "gemini-4-argon",    label: "4 Argon" },
+    { value: "gemini-3.8-flash",  label: "3.8 Flash" },
+    { value: "gemini-3.5-flash",  label: "3.5 Flash" }
+  ],
 
   // ラジオの周波数表示（演出用）
   FREQUENCY: "FM 76.3"

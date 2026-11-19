@@ -1,6 +1,6 @@
 /**
  * NEON WAVE RADIO - Google Apps Script バックエンド
- * Version 1.7.0
+ * Version 1.8.0
  *   v1.1.0 パーソナリティ管理 / 台本の掛け合い（複数話者TTS） / AIとの対話（文字起こし＋声変換）
  *   v1.2.0 楽曲ライブラリ（1人20セット） / 台本の保存（1人50セット） / 読み上げに指示文を入れない
  *   v1.3.0 番組表（曲No・掛け合いNoの順番で放送）を保存
@@ -15,10 +15,13 @@
  *   v1.7.0 公開範囲（非公開／指定した会員／会員全員。新規はデフォルト非公開）と公開相手（家族・友人など）の管理、
  *          招待リンク、利用規約・免責事項への同意（登録時＋既存会員は次回ログイン時）、
  *          読み上げ前に指示文（「〜で読み上げてください」等）を取り除く、文字起こしで間があっても最後まで書き起こす
+ *   v1.8.0 Geminiモデルの選択に対応（画面の「設定 → AIモデル」で選んだモデルを文章生成に使用）
+ *          選んだモデルが使えない（該当なし・混雑・1日の上限）ときは汎用の最新モデル（FALLBACK_TEXT_MODELS）へ自動切替
  *
  * スクリプトプロパティ（プロジェクトの設定 > スクリプト プロパティ）
  *   GEMINI_API_KEY      : Gemini API キー（必須）
- *   GEMINI_TEXT_MODEL   : 台本生成モデルID（例: gemini-3.8-flash）
+ *   GEMINI_TEXT_MODEL   : 任意。画面で「自動」を選んだときの文章生成モデルID（例: gemini-4-hydrogen）
+ *                         未設定なら汎用の最新モデル（FALLBACK_TEXT_MODELS）を先頭から使用
  *   GEMINI_TTS_MODEL    : 音声合成モデルID（例: gemini-3.8-flash-tts）
  *   GEMINI_TTS_FALLBACK_MODELS : 任意。1日の上限に達したときに使う予備のTTSモデル（カンマ区切り。例: gemini-3.8-flash-lite-tts）
  *   TTS_USE_STYLE       : 任意。"false" でパーソナリティの話し方（style）をTTSに渡さない
@@ -29,7 +32,7 @@
  *   SHOW_TEMP_PASSWORD  : "true" で仮パスワードを画面にも表示（テスト用）
  */
 
-const APP_VERSION = '1.7.0';
+const APP_VERSION = '1.8.0';
 const TERMS_VERSION = '2026-11-05';            // 利用規約の版。変えると全員に再同意を求めます
 const APP_NAME = 'NEON WAVE RADIO';
 const HASH_ROUNDS = 300;
@@ -64,6 +67,20 @@ const GEMINI_MAX_RETRY = 3;                    // 429・5xx のときの再試�
 const GEMINI_MAX_WAIT_SEC = 45;                // 1回の待ち時間の上限（これより長い待ちは諦める）
 const GEMINI_TIME_BUDGET_MS = 4.5 * 60 * 1000; // 実行開始からこの時間を過ぎたら再試行しない（GASの6分制限対策）
 const EXEC_START_MS = Date.now();
+
+// 文章生成（台本・トーク・対話）用の Gemini モデル
+//   1. 画面で選んだモデル（リクエストの model）
+//   2. スクリプトプロパティ GEMINI_TEXT_MODEL
+//   3. 汎用の最新モデル FALLBACK_TEXT_MODELS を先頭から
+// 選んだモデルが使えない（該当なし・混雑・1日の上限）ときは FALLBACK_TEXT_MODELS へ順に切り替える
+//   gemini-flash-latest : Google 側で常に汎用の最新 Flash を指すエイリアス
+//   gemini-4-hydrogen   : 2026年11月時点の汎用最新モデル（「日々の暮らしをサポート」）
+//   gemini-3.8-flash 以降 : 混雑・廃止時の保険
+const FALLBACK_TEXT_MODELS = ['gemini-flash-latest', 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash'];
+const GEMINI_MODEL_PATTERN = /^gemini-[a-z0-9][a-z0-9.\-]{0,60}$/;
+let REQ_TEXT_MODEL = '';      // このリクエストで画面から指定されたモデル
+let USED_TEXT_MODEL = '';     // 実際に文章生成に使ったモデル（応答に載せる）
+let TEXT_MODEL_FALLBACK = false;
 
 const SHEET_CHECKED = {};                     // 実行中に見出しを確認済みのシート
 
@@ -191,7 +208,10 @@ function doPost(e) {
     const req = JSON.parse((e && e.postData && e.postData.contents) || '{}');
     const fn = ROUTES[req.action];
     if (!fn) throw apiErr_('不明な操作です: ' + req.action);
+    const m = String(req.model || '').trim().toLowerCase();
+    REQ_TEXT_MODEL = GEMINI_MODEL_PATTERN.test(m) ? m : '';
     out = Object.assign({ ok: true }, fn(req) || {});
+    if (USED_TEXT_MODEL) { out.aiModel = USED_TEXT_MODEL; out.aiModelFallback = TEXT_MODEL_FALLBACK; }
   } catch (err) {
     out = { ok: false, error: String((err && err.message) || err), code: (err && err.code) || '' };
   }
@@ -208,7 +228,7 @@ const ROUTES = {
   resetPassword: resetPassword_,
   profileUpdate: profileUpdate_,
   agree_terms: agreeTerms_,
-  version: function () { return { version: APP_VERSION, termsVersion: TERMS_VERSION }; },
+  version: function () { return { version: APP_VERSION, termsVersion: TERMS_VERSION, textModel: defaultTextModel_(), ttsModel: ttsModel_() }; },
   // 公開相手（家族・友人など）と招待
   contacts_list: contactsList_,
   contact_add: contactAdd_,
@@ -1358,7 +1378,13 @@ function talkReply_(req) {
 /* ============================================================
  *  Gemini 共通
  * ============================================================ */
-function textModel_() { return prop_('GEMINI_TEXT_MODEL') || 'gemini-3.8-flash'; }
+/** 「自動」のときに使うモデル（スクリプトプロパティ → 汎用の最新） */
+function defaultTextModel_() {
+  const p = String(prop_('GEMINI_TEXT_MODEL') || '').trim().toLowerCase();
+  return GEMINI_MODEL_PATTERN.test(p) ? p : FALLBACK_TEXT_MODELS[0];
+}
+/** 文章生成に使うモデル（画面で選んだもの → 自動） */
+function textModel_() { return REQ_TEXT_MODEL || defaultTextModel_(); }
 function ttsModel_() { return prop_('GEMINI_TTS_MODEL') || 'gemini-3.8-flash-tts'; }
 
 function textOf_(res) {
@@ -1586,7 +1612,10 @@ function parseGemini_(res) {
     console.warn('Gemini API HTTP ' + code + ' ' + info.status + ' ' + info.message + (info.quotaIds.length ? ' [' + info.quotaIds.join(', ') + ']' : ''));
     if (code === 429) throw apiErr_(quotaMessage_(info), isDailyQuota_(info) ? 'QUOTA_DAY' : 'QUOTA_MIN');
     const fmtErr = code === 400 && /speech_?metadata|Unknown name|multi-?speaker/i.test(info.message);
-    throw apiErr_('Gemini API エラー(' + code + '): ' + info.message.slice(0, 200), fmtErr ? 'TTS_FORMAT' : '');
+    const notFound = code === 404 || (code === 400 && /not found|is not supported|NOT_FOUND|unknown model|invalid model/i.test(info.message) && !fmtErr);
+    const overload = code === 500 || code === 503 || code === 504;
+    throw apiErr_('Gemini API エラー(' + code + '): ' + info.message.slice(0, 200),
+      fmtErr ? 'TTS_FORMAT' : notFound ? 'MODEL_NOT_FOUND' : overload ? 'OVERLOAD' : '');
   }
   return JSON.parse(txt);
 }
@@ -1617,8 +1646,34 @@ function callGemini_(model, body) {
   return parseGemini_(res);
 }
 
+/**
+ * 文章生成用：指定モデルで呼び、使えない（該当なし・混雑・1日の上限）ときは
+ * FALLBACK_TEXT_MODELS へ順に切り替える。実際に使ったモデルは USED_TEXT_MODEL に記録。
+ */
 function gemini_(model, body) {
-  return callGemini_(model, body);
+  const first = model || textModel_();
+  const list = [first].concat(FALLBACK_TEXT_MODELS.filter(function (m) { return m !== first; }));
+  const cache = CacheService.getScriptCache();
+  let lastErr = null;
+  for (let i = 0; i < list.length; i++) {
+    const m = list[i];
+    if (i > 0 && cache.get('txtng_' + m)) continue;               // 直近で使えなかったモデルは飛ばす
+    if (i > 0 && Date.now() - EXEC_START_MS > GEMINI_TIME_BUDGET_MS) break;
+    try {
+      const res = callGemini_(m, body);
+      USED_TEXT_MODEL = m;
+      TEXT_MODEL_FALLBACK = i > 0;
+      return res;
+    } catch (e) {
+      lastErr = e;
+      const switchable = e.code === 'MODEL_NOT_FOUND' || e.code === 'OVERLOAD' || e.code === 'QUOTA_DAY';
+      if (!switchable || i === list.length - 1) throw e;
+      if (e.code === 'MODEL_NOT_FOUND') cache.put('txtng_' + m, '1', 6 * 60 * 60);
+      if (e.code === 'QUOTA_DAY') cache.put('txtng_' + m, '1', 60 * 60);
+      console.warn('Geminiモデル「' + m + '」が使えないため（' + e.code + '）次の候補に切り替えます');
+    }
+  }
+  throw lastErr || apiErr_('文章を作れませんでした');
 }
 
 /** PCM(16bit/mono) を WAV に包んで Blob 化 */

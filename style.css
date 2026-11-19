@@ -1103,3 +1103,7 @@ input[type="range"] { accent-color: var(--magenta); }
 .slider-row.is-off { opacity: .45; }
 .consent-head .link-btn { white-space: nowrap; }
 .btn-line { padding: .45em 1.1em; font-size: .92rem; }
+
+/* v1.8.0 AIモデル選択 */
+.st-model { margin: 4px 0 4px; }
+.st-model-hint { font-size: .78rem; margin: 0 0 14px; }

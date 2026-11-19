@@ -1,5 +1,5 @@
 /**
- * NEON WAVE RADIO - app.js  v1.7.0
+ * NEON WAVE RADIO - app.js  v1.8.0
  * 認証 / プレイヤー / AI DJ（Gemini TTS）/ ラジオエフェクト / ライブルーム
  * v1.1.0：音声ファイル書き出し / 台本の掛け合い / AIとの対話（声変換）/ パーソナリティ管理
  * v1.2.0：楽曲ライブラリ（20セット）/ 台本の保存（50セット）と曲間の放送順
@@ -11,6 +11,7 @@
  * v1.7.0：公開範囲（非公開・指定した相手・会員全員／デフォルト非公開）と公開相手（家族・友人）、公開管理の一覧、
  *         LINE などへの共有リンク・招待リンク、注意書き・免責事項への同意、使い方の追加、バージョン表示、
  *         接続先（GAS URL）の切り替え、間があっても途切れにくいマイク（1〜10秒・自動で送らないモード）
+ * v1.8.0：Geminiモデルの選択（設定 → AIモデル。使えない時は汎用の最新モデルへ自動切替）
  */
 'use strict';
 (() => {
@@ -112,6 +113,9 @@
     convo: { me: '', ai: '', theme: '', silence: CONFIG.CONVO_SILENCE_SEC, convert: true, continuous: true, manual: false, turns: [], busy: false },
     contacts: [], contactGroups: [], inviteCode: '', contactsMax: 200,   // 公開相手
     serverVersion: '',
+    model: '',               // Gemini モデル（'' = 自動）
+    serverModel: '',         // 自動のときにサーバーが使うモデル
+    modelNoticeShown: false,
     pending: null,           // 共有リンク・招待リンク（ログイン後に処理）
     exportPrefs: Object.assign({}, CONFIG.EXPORT_DEFAULT),
     view: 'radio',
@@ -189,7 +193,7 @@
       res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ action, token: state.token, ...payload })
+        body: JSON.stringify({ action, token: state.token, model: state.model, ...payload })
       });
     } catch (e) {
       throw new Error('サーバーに接続できませんでした。通信環境を確認してください');
@@ -204,6 +208,7 @@
       if (data.code === 'TERMS') openAgree();
       throw err;
     }
+    noticeModelFallback(data);
     return data;
   }
 
@@ -518,6 +523,58 @@
   }
 
   /* =========================================================
+   *  AIモデル（Gemini）の選択
+   * ========================================================= */
+  function modelOptions() {
+    const o = Array.isArray(CONFIG.GEMINI_MODEL_OPTIONS) && CONFIG.GEMINI_MODEL_OPTIONS.length
+      ? CONFIG.GEMINI_MODEL_OPTIONS : [{ value: '', label: '自動モード（汎用の最新）' }];
+    return o;
+  }
+  function modelLabel(v) {
+    const hit = modelOptions().find((o) => o.value === v);
+    return hit ? hit.label.replace(/（.*）$/, '') : v;
+  }
+  function loadModel() {
+    let saved = null;
+    try { saved = localStorage.getItem(CONFIG.MODEL_KEY || 'nwr_gemini_model'); } catch (e) { /* noop */ }
+    const v = saved !== null ? saved : (CONFIG.GEMINI_MODEL || '');
+    state.model = modelOptions().some((o) => o.value === v) ? v : '';
+  }
+  function renderModelPicker() {
+    const sel = $('#stModel');
+    if (!sel) return;
+    sel.innerHTML = '';
+    modelOptions().forEach((o) => {
+      const op = document.createElement('option');
+      op.value = o.value;
+      op.textContent = o.label;
+      sel.appendChild(op);
+    });
+    sel.value = state.model;
+    const info = $('#stModelInfo');
+    if (info) info.textContent = !state.model && state.serverModel ? `（自動の現在の行き先：${state.serverModel}）` : '';
+  }
+  function bindModel() {
+    loadModel();
+    renderModelPicker();
+    $('#stModel').addEventListener('change', (e) => {
+      state.model = e.target.value;
+      state.modelNoticeShown = false;
+      try { localStorage.setItem(CONFIG.MODEL_KEY || 'nwr_gemini_model', state.model); } catch (err) { /* noop */ }
+      renderModelPicker();
+      toast('AIモデルを「' + (e.target.selectedOptions[0] || {}).textContent + '」にしました');
+    });
+  }
+  /** サーバーが別のモデルに切り替えて生成したときに1回だけお知らせ */
+  function noticeModelFallback(data) {
+    if (!data || !data.aiModel) return;
+    if (data.aiModelFallback && state.model && !state.modelNoticeShown) {
+      state.modelNoticeShown = true;
+      toast(`選んだモデル（${modelLabel(state.model)}）が使えなかったため、${data.aiModel} で作成しました`);
+    }
+  }
+
+  /* =========================================================
    *  バージョン表示・接続先（GAS URL）
    * ========================================================= */
   function setServerVersion(v) {
@@ -531,6 +588,7 @@
     const diff = state.serverVersion && state.serverVersion !== CONFIG.VERSION;
     warn.hidden = !diff;
     if (diff) warn.textContent = `画面（v${CONFIG.VERSION}）とサーバー（v${state.serverVersion}）のバージョンが違います。GAS の Code.gs を貼り替えて「新バージョン」で再デプロイしてください。`;
+    renderModelPicker();
     const url = gasUrl();
     let custom = false;
     try { custom = !!localStorage.getItem(CONFIG.GAS_URL_KEY || 'nwr_gas_url'); } catch (e) { /* noop */ }
@@ -552,6 +610,7 @@
     const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'version' }) });
     const d = await res.json();
     if (!d.ok) throw new Error(d.error || '応答がエラーでした');
+    if (d.textModel) state.serverModel = d.textModel;
     return d.version || '';
   }
   function bindGas() {
@@ -5291,6 +5350,7 @@
     capturePending();
     bindTerms();
     bindGas();
+    bindModel();
     bindAuth();
     bindPlayer();
     bindDj();
@@ -5320,6 +5380,7 @@
       const d = await api('me');
       state.user = d.user;
       if (d.version) setServerVersion(d.version);
+      if (d.textModel) state.serverModel = d.textModel;
       saveSession();
       renderUser();
       if (d.user.needsAgree) openAgree();

@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Dela+Gothic+One&family=DotGothic16&family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=1.7.0">
+<link rel="stylesheet" href="style.css?v=1.8.0">
 </head>
 <body>
 <div class="sky" aria-hidden="true"><div class="horizon"></div><div class="grid-floor"></div></div>
@@ -611,6 +611,8 @@
       <dt>接続先</dt><dd class="st-gas"><span id="stGas"></span> <button type="button" class="link-btn" data-gas>変更</button></dd>
     </dl>
     <p class="st-warn" id="stVerWarn" hidden></p>
+    <label class="field st-model"><span>AIモデル（台本・トーク・対話の文章づくり）</span><select id="stModel"></select></label>
+    <p class="hint st-model-hint">選んだモデルが使えない時は、汎用の最新モデルに自動で切り替わります。<span id="stModelInfo"></span></p>
     <div class="st-links">
       <button type="button" class="btn btn-ghost btn-small" id="btnStShare">🔒 公開管理・公開相手</button>
       <button type="button" class="btn btn-ghost btn-small" data-terms>📜 注意書き・免責事項</button>
@@ -1158,8 +1160,8 @@
 <audio id="musicEl" preload="auto" playsinline></audio>
 <audio id="rawEl" preload="auto" playsinline></audio>
 
-<script src="config.js?v=1.7.0"></script>
-<script src="encoder.js?v=1.7.0"></script>
-<script src="app.js?v=1.7.0"></script>
+<script src="config.js?v=1.8.0"></script>
+<script src="encoder.js?v=1.8.0"></script>
+<script src="app.js?v=1.8.0"></script>
 </body>
 </html>
