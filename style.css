@@ -1126,3 +1126,6 @@ input[type="range"] { accent-color: var(--magenta); }
 .at-picked-list .at-pk-size { float: right; color: var(--muted); }
 .at-picked-list li.is-over { color: var(--magenta); text-decoration: line-through; }
 .at-picked-list .at-pk-more { list-style: none; color: var(--muted); }
+
+/* v1.8.2 番組表のくり返し */
+.cabinet .prog-repeat-row, .cabinet-actions + .prog-repeat-row { margin: -10px 0 14px; padding: 0 4px; font-size: .9rem; }

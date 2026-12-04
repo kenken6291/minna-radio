@@ -1,5 +1,5 @@
 /**
- * NEON WAVE RADIO - app.js  v1.8.1
+ * NEON WAVE RADIO - app.js  v1.8.2
  * 認証 / プレイヤー / AI DJ（Gemini TTS）/ ラジオエフェクト / ライブルーム
  * v1.1.0：音声ファイル書き出し / 台本の掛け合い / AIとの対話（声変換）/ パーソナリティ管理
  * v1.2.0：楽曲ライブラリ（20セット）/ 台本の保存（50セット）と曲間の放送順
@@ -13,6 +13,7 @@
  *         接続先（GAS URL）の切り替え、間があっても途切れにくいマイク（1〜10秒・自動で送らないモード）
  * v1.8.0：Geminiモデルの選択（設定 → AIモデル。使えない時は汎用の最新モデルへ自動切替）
  * v1.8.1：フォルダーを選んで曲をまとめてアップロード（ドラッグ＆ドロップ・サブフォルダー対応、音声以外は自動で除外）
+ * v1.8.2：番組表を最後まで放送したら、最初から繰り返す（くり返しのオン／オフ・何周目かを表示）
  */
 'use strict';
 (() => {
@@ -111,6 +112,7 @@
     scripts: [], scriptsMax: 50, scriptId: '', rundown: [], seqNext: 0, legacyScript: null,
     libraries: [], libMax: 20, libId: '',
     program: [], progMode: false, progPos: -1, progSongIdx: [], progRun: 0,
+    progRepeat: true, progLap: 1,   // 番組表を最後まで放送したら最初から繰り返す / 何周目か
     convo: { me: '', ai: '', theme: '', silence: CONFIG.CONVO_SILENCE_SEC, convert: true, continuous: true, manual: false, turns: [], busy: false },
     contacts: [], contactGroups: [], inviteCode: '', contactsMax: 200,   // 公開相手
     serverVersion: '',
@@ -157,13 +159,14 @@
       if (typeof p.volume === 'number') state.volume = p.volume;
       if (typeof p.shuffle === 'boolean') state.shuffle = p.shuffle;
       if (['off', 'all', 'one'].includes(p.loop)) state.loop = p.loop;
+      if (typeof p.progRepeat === 'boolean') state.progRepeat = p.progRepeat;
     } catch (e) { /* 初回 */ }
   }
   function savePrefs() {
     try {
       localStorage.setItem(CONFIG.PREFS_KEY, JSON.stringify({
         persona: state.persona, between: state.between, fx: state.fx,
-        volume: state.volume, shuffle: state.shuffle, loop: state.loop,
+        volume: state.volume, shuffle: state.shuffle, loop: state.loop, progRepeat: state.progRepeat,
         libId: state.libId, plId: state.plId, scriptId: state.scriptId, rundown: state.rundown,
         convo: {
           me: state.convo.me, ai: state.convo.ai, theme: state.convo.theme, silence: state.convo.silence,
@@ -1538,7 +1541,8 @@
     if (!el) return;
     if (state.progMode) {
       const it = state.program[state.progPos];
-      el.textContent = `番組表で放送中：${state.progPos + 1} / ${state.program.length}${it ? '（' + progLabel(it).no + '）' : ''}`;
+      const lap = progRepeats() ? `・${state.progLap}周目（最後まで流れたら最初から）` : '';
+      el.textContent = `番組表で放送中：${state.progPos + 1} / ${state.program.length}${it ? '（' + progLabel(it).no + '）' : ''}${lap}`;
       return;
     }
     const seq = betweenSeq();
@@ -4441,6 +4445,7 @@
     state.playedCount = 0;
     state.segPrefetch = null;
     state.progPos = from - 1;
+    state.progLap = 1;
     state.progRun = (state.progRun || 0) + 1;
     renderQueue();
     toast('番組表で放送します');
@@ -4455,14 +4460,23 @@
     renderScriptStatus();
   }
 
+  /** 番組表を最後まで流したら最初から繰り返すか（番組表のくり返し、またはリピート：全曲） */
+  const progRepeats = () => state.progRepeat || state.loop === 'all';
+
   async function progAdvance() {
     const run = state.progRun;
-    let guard = 0;
+    let guard = 0;   // 流せる項目が1つも無いときの空回り防止（何か流すたびに 0 に戻す）
     while (state.progMode && run === state.progRun) {
-      if (++guard > state.program.length * 2 + 2) { stopProgram(); toast('番組表に流せる項目がありません', true); return; }
+      if (++guard > state.program.length * 2 + 2) { stopProgram(); setPlaying(false); toast('番組表に流せる項目がありません', true); return; }
       state.progPos++;
       if (state.progPos >= state.program.length) {
-        if (state.loop === 'all') { state.progPos = -1; continue; }
+        if (progRepeats()) {
+          state.progPos = -1;
+          state.progLap++;
+          state.playedCount = 0;
+          toast(`番組表を最後まで放送しました。最初から繰り返します（${state.progLap}周目）`);
+          continue;
+        }
         stopProgram();
         setPlaying(false);
         toast('番組表を最後まで放送しました');
@@ -4485,13 +4499,17 @@
       for (const bi of list) {
         await performSegment(makeBlockSegment(bs[bi], sc.cast || {}, `${sc.title} ${bi + 1}`), false, `🎙 掛${n}-${bi + 1}`);
         if (!state.progMode || run !== state.progRun) return;
+        guard = 0;
       }
     }
   }
 
   /** 次に流すトークの音声を先に作っておく */
   function prefetchProgram() {
-    for (let i = state.progPos + 1; i < state.program.length; i++) {
+    const len = state.program.length;
+    const last = progRepeats() ? state.progPos + len : len - 1;   // くり返すときは先頭へ回り込んで探す
+    for (let j = state.progPos + 1; j <= last; j++) {
+      const i = j % len;
       const it = state.program[i];
       if (it.t === 's') return;
       const sc = scriptById(it.sid);
@@ -4569,6 +4587,18 @@
     });
     $('#btnStartProgram').addEventListener('click', () => { showView('radio'); startProgram(0); });
     $('#btnRadioProgram').addEventListener('click', () => startProgram(0));
+    $$('.prog-repeat').forEach((cb) => cb.addEventListener('change', () => {
+      state.progRepeat = cb.checked;
+      savePrefs();
+      renderProgRepeat();
+      renderScriptStatus();
+      toast(state.progRepeat ? '番組表を最後まで放送したら、最初から繰り返します' : '番組表を最後まで放送したら止めます');
+    }));
+    renderProgRepeat();
+  }
+
+  function renderProgRepeat() {
+    $$('.prog-repeat').forEach((cb) => (cb.checked = state.progRepeat));
   }
 
   /* =========================================================

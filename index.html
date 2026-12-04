@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Dela+Gothic+One&family=DotGothic16&family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=1.8.1">
+<link rel="stylesheet" href="style.css?v=1.8.2">
 </head>
 <body>
 <div class="sky" aria-hidden="true"><div class="horizon"></div><div class="grid-floor"></div></div>
@@ -126,6 +126,7 @@
               <button class="btn btn-ghost" id="btnCallDj">🎙 AI DJ にしゃべってもらう</button>
               <button class="btn btn-ghost" id="btnRadioProgram">📋 番組表で放送</button>
             </div>
+            <div class="switch-row prog-repeat-row"><label class="switch"><input type="checkbox" class="prog-repeat" checked><span class="switch-ui"></span><span>🔁 番組表を最後まで放送したら、最初から繰り返す</span></label></div>
             <div class="grille" aria-hidden="true"></div>
           </div>
         </div>
@@ -412,6 +413,7 @@
             </div>
             <p class="hint">「曲3」は楽曲ライブラリの3番目の曲、「掛2-1」は2番目の台本の1ブロック目、「掛2」は台本まるごとです。</p>
             <ol class="prog-list" id="progList"></ol>
+            <div class="switch-row prog-repeat-row"><label class="switch"><input type="checkbox" class="prog-repeat" checked><span class="switch-ui"></span><span>🔁 最後まで放送したら、最初から繰り返す</span></label></div>
             <button class="btn btn-primary btn-block" id="btnStartProgram" hidden>📻 番組表で放送する</button>
           </section>
 
@@ -801,6 +803,7 @@
           <li>選択欄の横の <b>＋</b> で新しいライブラリを作り、各曲の <b>📁</b> で入れたり外したりします。</li>
           <li>ライブラリを選んで <b>↕ 並べ替え</b> を押すと、⤒ ↑ ↓ ⤓ で曲順を変えられます。「曲No」を押すと番号を指定して移動。</li>
           <li><b>📋 番組表で放送</b> を押すと、スタジオの番組表どおりに曲と掛け合いを流します。</li>
+          <li><b>🔁 最初から繰り返す</b> をオンにしておくと（初期値オン）、番組表を最後まで放送したあと先頭に戻って流し続けます。オフにすると最後で止まります。</li>
         </ul>
         <h4>ラジオエフェクト</h4>
         <p>ローファイ（AMラジオ風）、エコー、リバーブで DJ の声の雰囲気を変えられます。ジングルも鳴らせます。</p>
@@ -1172,8 +1175,8 @@
 <audio id="musicEl" preload="auto" playsinline></audio>
 <audio id="rawEl" preload="auto" playsinline></audio>
 
-<script src="config.js?v=1.8.1"></script>
-<script src="encoder.js?v=1.8.1"></script>
-<script src="app.js?v=1.8.1"></script>
+<script src="config.js?v=1.8.2"></script>
+<script src="encoder.js?v=1.8.2"></script>
+<script src="app.js?v=1.8.2"></script>
 </body>
 </html>
