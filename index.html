@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Dela+Gothic+One&family=DotGothic16&family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=1.9.0">
+<link rel="stylesheet" href="style.css?v=1.9.1">
 </head>
 <body>
 <div class="sky" aria-hidden="true"><div class="horizon"></div><div class="grid-floor"></div></div>
@@ -390,6 +390,11 @@
       <div class="studio-panel" data-studio-panel="catalog" hidden>
         <div class="persona-studio-head">
           <p class="hint">作った掛け合い台本の一覧です（<span id="catalogCount"></span>）。「掛1」「掛1-2」は番組表で使う番号です。</p>
+        </div>
+        <div class="cat-bulk" id="catBulk" hidden>
+          <button class="btn btn-small btn-ghost" id="btnCatSelAll">すべて選ぶ</button>
+          <button class="btn btn-small btn-danger" id="btnCatDelSel" disabled>🗑 選んだ台本を削除</button>
+          <span class="cat-sel-count" id="catSelCount"></span>
         </div>
         <ul class="catalog" id="scriptCatalog"></ul>
       </div>
@@ -928,6 +933,7 @@
         <ul>
           <li>台本一覧で、全台本の番号・長さ・話し手を確認できます。</li>
           <li>番組表では <code>掛1-1, 曲1, 曲2, 掛1-2</code> のように番号で放送順を組み立てます。</li>
+          <li><b>台本の削除</b>：台本一覧の各カードの <b>🗑 削除</b> で1件ずつ、左上のチェックで選んで <b>🗑 選んだ台本を削除</b> でまとめて削除できます。曲間の放送順・番組表からも外れ、後ろの台本の番号（掛○）は繰り上がります。</li>
           <li><b>🤖 AIで番組表を作る</b>：テーマ（例：雨の日にゆったり）と件数を入れて押すと、AIが曲・ポッドキャスト・掛け合いを選んで放送順に並べます。オープニングとエンディングは掛け合いになります。チェックを外した種類は使いません。</li>
           <li>ポッドキャストも入れられます。<code>ポ1-2</code>＝ポッドキャスト画面で1番目の番組の EP2、<code>ポ1</code>＝その番組の全話（聞く順）、<code>リ1</code>＝1番目の再生リストの全話です。右の一覧の＋でも追加できます。</li>
         </ul>
@@ -1206,8 +1212,8 @@
 <audio id="musicEl" preload="auto" playsinline></audio>
 <audio id="rawEl" preload="auto" playsinline></audio>
 
-<script src="config.js?v=1.9.0"></script>
-<script src="encoder.js?v=1.9.0"></script>
-<script src="app.js?v=1.9.0"></script>
+<script src="config.js?v=1.9.1"></script>
+<script src="encoder.js?v=1.9.1"></script>
+<script src="app.js?v=1.9.1"></script>
 </body>
 </html>

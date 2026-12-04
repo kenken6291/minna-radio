@@ -1,5 +1,5 @@
 /**
- * NEON WAVE RADIO - app.js  v1.9.0
+ * NEON WAVE RADIO - app.js  v1.9.1
  * 認証 / プレイヤー / AI DJ（Gemini TTS）/ ラジオエフェクト / ライブルーム
  * v1.1.0：音声ファイル書き出し / 台本の掛け合い / AIとの対話（声変換）/ パーソナリティ管理
  * v1.2.0：楽曲ライブラリ（20セット）/ 台本の保存（50セット）と曲間の放送順
@@ -17,6 +17,7 @@
  * v1.8.3：番組表にポッドキャストを入れる（エピソード「ポ1-2」・番組まるごと「ポ1」・再生リスト「リ1」）
  * v1.9.0：ポッドキャストは1話100MBまでアップロード可能（分割アップロード・分割ダウンロード）
  *         AIで番組表を作る（曲・ポッドキャスト・掛け合いをテーマに合わせて Gemini が組み合わせる）
+ * v1.9.1：台本一覧から掛け合い（台本）を削除（1件ずつ／選んでまとめて）。番組表・放送順からも外す
  */
 'use strict';
 (() => {
@@ -4217,15 +4218,8 @@
     });
     $('#btnScriptDelete').addEventListener('click', async () => {
       const sc = scriptById(state.scriptId);
-      if (!sc || !confirm(`台本「${sc.title}」を削除しますか？（放送順からも外れます）`)) return;
-      try {
-        const d = await api('script_delete', { id: sc.id });
-        state.scripts = state.scripts.filter((x) => x.id !== sc.id);
-        state.rundown = state.rundown.filter((it) => it.sid !== sc.id);
-        openScript(state.scripts.length ? state.scripts[0].id : '');
-        rundownChanged();
-        toast(d.message);
-      } catch (err) { toast(err.message, true); }
+      if (!sc || !confirm(`台本「${sc.title}」を削除しますか？（曲間の放送順・番組表からも外れます）`)) return;
+      try { toast(await deleteScripts([sc.id])); } catch (err) { toast(err.message, true); }
     });
     $('#scriptFile').addEventListener('change', async (e) => {
       const file = e.target.files[0];
@@ -4825,8 +4819,10 @@
       const chars = bs.reduce((n, b) => n + b.lines.reduce((m, l) => m + l.text.length, 0), 0);
       const minutes = Math.max(1, Math.round(chars / 300));
       const first = bs[0] ? bs[0].lines.slice(0, 2).map((l) => `<b>${esc(l.speaker)}</b>${esc(l.text)}`).join('<br>') : '（セリフがありません）';
-      return `<li class="cat">
+      const sel = catSelected.has(sc.id);
+      return `<li class="cat${sel ? ' is-selected' : ''}">
         <div class="cat-head">
+          <label class="cat-sel" title="選んでまとめて削除"><input type="checkbox" data-cat-sel="${esc(sc.id)}"${sel ? ' checked' : ''} aria-label="掛${si + 1}を選ぶ"></label>
           <span class="cat-no">掛${si + 1}</span>
           <div class="cat-id"><h4>${esc(sc.title)}</h4>
             <p>${bs.length} ブロック・${lines} セリフ・約 ${minutes} 分${sc.updatedAt ? '・' + fmtDate(sc.updatedAt) + ' 更新' : ''}</p></div>
@@ -4839,13 +4835,84 @@
           <button class="btn btn-small btn-ghost" data-cat-open="${esc(sc.id)}">開いて編集</button>
           <button class="btn btn-small btn-ghost" data-cat-prog="${esc(sc.id)}">＋ 番組表に追加</button>
           <button class="btn btn-small btn-ghost" data-cat-run="${esc(sc.id)}">＋ 曲間の放送順に追加</button>
+          <button class="btn btn-small btn-danger" data-cat-del="${esc(sc.id)}">🗑 削除</button>
         </div>
       </li>`;
     }).join('') : '<li class="empty">台本はまだありません。「掛け合い台本」タブで作れます</li>';
+    renderCatSelect();
+  }
+
+  /** 台本（掛け合い）を削除して、曲間の放送順・番組表からも外す。メッセージを返す */
+  async function deleteScripts(ids) {
+    const done = [];
+    let lastErr = null;
+    for (const id of ids) {
+      try { await api('script_delete', { id }); done.push(id); } catch (e) { lastErr = e; }
+    }
+    if (!done.length) throw lastErr || new Error('削除できませんでした');
+    const gone = new Set(done);
+    const wasOpen = gone.has(state.scriptId);
+    state.scripts = state.scripts.filter((x) => !gone.has(x.id));
+    state.rundown = state.rundown.filter((it) => !gone.has(it.sid));
+    catSelected.forEach((id) => { if (gone.has(id)) catSelected.delete(id); });
+    const before = state.program.length;
+    state.program = state.program.filter((it) => !(it.t === 'k' && gone.has(it.sid)));
+    if (wasOpen) openScript(state.scripts.length ? state.scripts[0].id : '');
+    rundownChanged();
+    if (state.program.length !== before) programChanged(); else renderProgram();
+    renderScriptCatalog();
+    renderScriptSelect();
+    const removed = before - state.program.length;
+    return `${done.length} 件の台本を削除しました${removed ? `（番組表から ${removed} 件外しました）` : ''}` +
+      (done.length < ids.length ? `／${ids.length - done.length} 件は削除できませんでした：${lastErr.message}` : '');
+  }
+
+  const catSelected = new Set();   // 台本一覧で選んでいる台本
+  function renderCatSelect() {
+    const n = [...catSelected].filter((id) => scriptById(id)).length;
+    const bar = $('#catBulk');
+    if (!bar) return;
+    $('#catSelCount').textContent = n ? `${n} 件を選択中` : '';
+    $('#btnCatDelSel').disabled = !n;
+    $('#btnCatSelAll').textContent = n && n === state.scripts.length ? '選択を外す' : 'すべて選ぶ';
+    bar.hidden = !state.scripts.length;
   }
 
   function bindScriptCatalog() {
-    $('#scriptCatalog').addEventListener('click', (e) => {
+    $('#scriptCatalog').addEventListener('change', (e) => {
+      const cb = e.target.closest('[data-cat-sel]');
+      if (!cb) return;
+      if (cb.checked) catSelected.add(cb.dataset.catSel); else catSelected.delete(cb.dataset.catSel);
+      cb.closest('.cat').classList.toggle('is-selected', cb.checked);
+      renderCatSelect();
+    });
+    $('#btnCatSelAll').addEventListener('click', () => {
+      const all = catSelected.size && state.scripts.every((sc) => catSelected.has(sc.id));
+      catSelected.clear();
+      if (!all) state.scripts.forEach((sc) => catSelected.add(sc.id));
+      renderScriptCatalog();
+    });
+    $('#btnCatDelSel').addEventListener('click', async (e) => {
+      const ids = state.scripts.filter((sc) => catSelected.has(sc.id)).map((sc) => sc.id);
+      if (!ids.length) return;
+      const names = ids.slice(0, 5).map((id) => '・' + scriptById(id).title).join('\n') + (ids.length > 5 ? `\n…ほか ${ids.length - 5} 件` : '');
+      if (!confirm(`選んだ ${ids.length} 件の台本を削除しますか？\n${names}\n\n曲間の放送順・番組表からも外れます。元に戻せません。`)) return;
+      await withBusy(e.currentTarget, '削除中…', async () => {
+        try { toast(await deleteScripts(ids)); } catch (err) { toast(err.message, true); }
+      });
+    });
+    $('#scriptCatalog').addEventListener('click', async (e) => {
+      const del = e.target.closest('[data-cat-del]');
+      if (del) {
+        const sc = scriptById(del.dataset.catDel);
+        if (!sc) return;
+        const no = state.scripts.indexOf(sc) + 1;
+        if (!confirm(`掛${no}「${sc.title}」を削除しますか？\n曲間の放送順・番組表からも外れます。元に戻せません。\n（後ろの台本の番号は1つずつ繰り上がります）`)) return;
+        await withBusy(del, '削除中…', async () => {
+          try { toast(await deleteScripts([sc.id])); } catch (err) { toast(err.message, true); }
+        });
+        return;
+      }
       const op = e.target.closest('[data-cat-open]');
       const pg = e.target.closest('[data-cat-prog]');
       const rn = e.target.closest('[data-cat-run]');

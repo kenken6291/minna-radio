@@ -1141,3 +1141,10 @@ input[type="range"] { accent-color: var(--magenta); }
 .prog-ai-row .field { min-width: 130px; }
 .prog-ai-use { display: flex; flex-wrap: wrap; gap: 4px 14px; padding-bottom: 10px; }
 .prog-ai-result { margin: 8px 0 0; font-size: .85rem; color: var(--paper); line-height: 1.6; }
+
+/* v1.9.1 台本の削除 */
+.cat-bulk { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 12px; }
+.cat-sel-count { font-size: .85rem; color: var(--muted); }
+.cat-sel { display: inline-flex; align-items: center; cursor: pointer; }
+.cat-sel input { width: 18px; height: 18px; accent-color: var(--magenta); cursor: pointer; }
+.cat.is-selected { box-shadow: 0 0 0 1.5px var(--magenta) inset, 0 0 18px -8px var(--magenta); }
