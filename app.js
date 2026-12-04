@@ -1,5 +1,5 @@
 /**
- * NEON WAVE RADIO - app.js  v1.10.0
+ * NEON WAVE RADIO - app.js  v1.11.0
  * 認証 / プレイヤー / AI DJ（Gemini TTS）/ ラジオエフェクト / ライブルーム
  * v1.1.0：音声ファイル書き出し / 台本の掛け合い / AIとの対話（声変換）/ パーソナリティ管理
  * v1.2.0：楽曲ライブラリ（20セット）/ 台本の保存（50セット）と曲間の放送順
@@ -19,6 +19,7 @@
  *         AIで番組表を作る（曲・ポッドキャスト・掛け合いをテーマに合わせて Gemini が組み合わせる）
  * v1.9.1：台本一覧から掛け合い（台本）を削除（1件ずつ／選んでまとめて）。番組表・放送順からも外す
  * v1.10.0：AI同士の掛け合い会話（ブロック数・セリフ数を指定）。AI番組表の項目数に100〜500件、番組表は500件まで
+ * v1.11.0：AI同士の会話で、ブロック数・セリフ数に「AIにおまかせ」
  */
 'use strict';
 (() => {
@@ -4364,8 +4365,11 @@
       const f = e.target;
       if (f.a.value === f.b.value) { toast('1人目と2人目は別のパーソナリティを選んでください', true); return; }
       if (state.scripts.length >= state.scriptsMax) { toast(`台本は ${state.scriptsMax} セットまでです`, true); return; }
-      const total = Number(f.blocks.value) || 3;
-      const lines = Number(f.lines.value) || 6;
+      const autoBlocks = f.blocks.value === 'auto';
+      const autoLines = f.lines.value === 'auto';
+      let total = Number(f.blocks.value) || 3;
+      const fixedLines = Number(f.lines.value) || 6;
+      let lineList = [];   // ブロックごとのセリフ数
       const theme = f.theme.value.trim();
       const prog = $('#dgProgress');
       const btn = f.querySelector('button[type=submit]');
@@ -4376,6 +4380,22 @@
       prog.hidden = false;
       try {
         await withBusy(btn, '会話を作っています…', async () => {
+          // 「AIにおまかせ」：先にブロック数・セリフ数をAIに決めてもらう
+          if (autoBlocks || autoLines) {
+            prog.textContent = `AIが${autoBlocks ? 'ブロック数' : ''}${autoBlocks && autoLines ? 'と' : ''}${autoLines ? 'セリフ数' : ''}を考えています…`;
+            try {
+              const pl = await api('script_dialogue', {
+                plan: true, cast: [f.a.value, f.b.value], theme,
+                blocks: autoBlocks ? 0 : total, lines: autoLines ? 0 : fixedLines
+              });
+              if (autoBlocks) total = Math.max(1, Math.min(20, Number(pl.blocks) || 4));
+              if (autoLines) lineList = (pl.lines || []).map((n) => Math.max(4, Math.min(12, Number(n) || 6)));
+            } catch (err) {
+              if (autoBlocks) total = 4;   // 決められなかったときの目安
+            }
+          }
+          if (!autoLines) lineList = [];
+          const linesAt = (i) => (autoLines ? (lineList[i] || 6) : fixedLines);
           let chars = 0;
           for (let i = 0; i < total; i++) {
             if (dg.stop) break;
@@ -4383,7 +4403,7 @@
             try {
               const prev = blocks.flat().slice(-24).map((l) => ({ who: l.who, text: l.text }));
               const d = await api('script_dialogue', {
-                cast: [f.a.value, f.b.value], theme, blocks: total, block: i, lines,
+                cast: [f.a.value, f.b.value], theme, blocks: total, block: i, lines: linesAt(i),
                 first: f.first.value === 'alt' ? i % 2 : 0, prev
               });
               const ls = d.lines || [];

@@ -1,6 +1,6 @@
 /**
  * NEON WAVE RADIO - Google Apps Script バックエンド
- * Version 1.10.0
+ * Version 1.11.0
  *   v1.1.0 パーソナリティ管理 / 台本の掛け合い（複数話者TTS） / AIとの対話（文字起こし＋声変換）
  *   v1.2.0 楽曲ライブラリ（1人20セット） / 台本の保存（1人50セット） / 読み上げに指示文を入れない
  *   v1.3.0 番組表（曲No・掛け合いNoの順番で放送）を保存
@@ -19,6 +19,7 @@
  *          選んだモデルが使えない（該当なし・混雑・1日の上限）ときは汎用の最新モデル（FALLBACK_TEXT_MODELS）へ自動切替
  *   v1.9.0 ポッドキャストは1話100MBまでアップロード可能に
  *   v1.10.0 AI同士の掛け合い会話（script_dialogue）。AI番組表を500件まで
+ *   v1.11.0 AI同士の会話で、ブロック数・セリフ数を「AIにおまかせ」（plan）
  *          分割アップロード（upload_begin / upload_chunk → Drive の再開可能アップロード）と
  *          分割ダウンロード（audio_get が大きいファイルでは chunked を返し、audio_chunk で少しずつ取得）
  *          ※Drive API（REST）を使います。エラーが出るときは「サービス」から Drive API を追加してください
@@ -38,7 +39,7 @@
  *   SHOW_TEMP_PASSWORD  : "true" で仮パスワードを画面にも表示（テスト用）
  */
 
-const APP_VERSION = '1.10.0';
+const APP_VERSION = '1.11.0';
 const TERMS_VERSION = '2026-11-05';            // 利用規約の版。変えると全員に再同意を求めます
 const APP_NAME = 'NEON WAVE RADIO';
 const HASH_ROUNDS = 300;
@@ -1359,6 +1360,7 @@ function scriptDialogue_(req) {
   const a = personaGet_(cast[0], 'midnight'), b = personaGet_(cast[1], 'sunset');
   if (a.id === b.id) throw apiErr_('1人目と2人目は別のパーソナリティを選んでください');
   const theme = safe_(req.theme) || '季節の話題と、音楽にまつわる思い出';
+  if (req.plan) return scriptDialoguePlan_(a, b, theme, Number(req.blocks) || 0, Number(req.lines) || 0);
   const total = Math.max(1, Math.min(30, Math.floor(Number(req.blocks) || 3)));
   const idx = Math.max(0, Math.min(total - 1, Math.floor(Number(req.block) || 0)));
   const lines = Math.max(2, Math.min(12, Math.floor(Number(req.lines) || 6)));
@@ -1419,6 +1421,36 @@ function scriptDialogue_(req) {
   }
   if (!out.length) throw apiErr_('会話を作れませんでした。もう一度お試しください');
   return { lines: out, names: [a.name, b.name] };
+}
+
+/** 「AIにおまかせ」のとき：テーマに合うブロック数と、ブロックごとのセリフ数を決める
+ *  blocks / lines が 0 なら AI が決める。決まっている方はそのまま使う */
+function scriptDialoguePlan_(a, b, theme, blocks, lines) {
+  const fixB = blocks > 0 ? Math.max(1, Math.min(20, Math.floor(blocks))) : 0;
+  const fixL = lines > 0 ? Math.max(2, Math.min(12, Math.floor(lines))) : 0;
+  const task = '「' + a.name + '」と「' + b.name + '」の2人が、ラジオ番組の曲と曲の間に掛け合いトークをします。\n' +
+    'テーマ：' + theme + '\n' +
+    'このテーマで聞きごたえのある番組にするための構成を決めてください。\n' +
+    (fixB ? '・ブロック数（曲間のトークの回数）は ' + fixB + ' に決まっています。\n' : '・ブロック数（曲間のトークの回数）は 2〜10 から、テーマの広がりに合わせて決める。\n') +
+    (fixL ? '・どのブロックもセリフ数は ' + fixL + ' です。\n' : '・ブロックごとのセリフ数（2人合わせて）は 4〜12 から決める。オープニングとエンディングは短め、話題の山場は長めなど、メリハリをつける。\n') +
+    '・出力は JSON だけ：{"blocks":ブロック数,"lines":[1ブロック目のセリフ数, 2ブロック目, ...]}';
+  const body = {
+    contents: [{ role: 'user', parts: [{ text: task }] }],
+    generationConfig: { temperature: 0.7, maxOutputTokens: 1024, responseMimeType: 'application/json' }
+  };
+  let out = {};
+  try {
+    const raw = textOf_(gemini_(textModel_(), body)).replace(/```[a-z]*\n?/gi, '').trim();
+    try { out = JSON.parse(raw); } catch (e) { const m = raw.match(/\{[\s\S]*\}/); out = m ? JSON.parse(m[0]) : {}; }
+  } catch (e) { out = {}; }
+  const n = fixB || Math.max(2, Math.min(10, Math.floor(Number(out.blocks) || 0) || (Array.isArray(out.lines) ? out.lines.length : 0) || 4));
+  const src = Array.isArray(out.lines) ? out.lines : [];
+  const ls = [];
+  for (let i = 0; i < n; i++) {
+    const v = Math.floor(Number(src[i]) || 0);
+    ls.push(fixL || (v ? Math.max(4, Math.min(12, v)) : (i === 0 || i === n - 1 ? 4 : 6)));
+  }
+  return { blocks: n, lines: ls };
 }
 
 /* ============================================================
