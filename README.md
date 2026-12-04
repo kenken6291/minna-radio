@@ -1,7 +1,15 @@
-# NEON WAVE RADIO（minna-radio）v1.8.0
+# NEON WAVE RADIO（minna-radio）v1.8.1
 
 AI DJ がしゃべるラジオ／ポッドキャスト／音声SNS。
 GitHub Pages + Google Apps Script + スプレッドシート + Google Drive + Gemini API。
+
+## v1.8.1 の変更点
+
+- 「曲を追加」で **📁 フォルダーを選ぶ** に対応。フォルダー内の音声ファイル（MP3 / M4A / AAC / WAV / FLAC / OGG / OPUS / AIFF など）だけを自動で拾い、画像・歌詞・隠しファイルは除外
+- ファイル・フォルダーのドラッグ＆ドロップに対応（サブフォルダーを含めるか選べる）
+- 登録前に「何曲・合計サイズ・除外した件数」と曲の一覧を表示。追加で選び足し／選び直しが可能
+- ブラウザが種類を判定できない FLAC / M4A なども拡張子で判定して登録
+- 画面だけの更新のため **GAS（Code.gs）の再デプロイは不要**（1.8.x 同士は同じ版として扱います）
 
 ## v1.8.0 の変更点
 

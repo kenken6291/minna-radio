@@ -1,5 +1,5 @@
 /**
- * NEON WAVE RADIO - app.js  v1.8.0
+ * NEON WAVE RADIO - app.js  v1.8.1
  * 認証 / プレイヤー / AI DJ（Gemini TTS）/ ラジオエフェクト / ライブルーム
  * v1.1.0：音声ファイル書き出し / 台本の掛け合い / AIとの対話（声変換）/ パーソナリティ管理
  * v1.2.0：楽曲ライブラリ（20セット）/ 台本の保存（50セット）と曲間の放送順
@@ -12,6 +12,7 @@
  *         LINE などへの共有リンク・招待リンク、注意書き・免責事項への同意、使い方の追加、バージョン表示、
  *         接続先（GAS URL）の切り替え、間があっても途切れにくいマイク（1〜10秒・自動で送らないモード）
  * v1.8.0：Geminiモデルの選択（設定 → AIモデル。使えない時は汎用の最新モデルへ自動切替）
+ * v1.8.1：フォルダーを選んで曲をまとめてアップロード（ドラッグ＆ドロップ・サブフォルダー対応、音声以外は自動で除外）
  */
 'use strict';
 (() => {
@@ -582,10 +583,16 @@
     $$('.server-version').forEach((el) => (el.textContent = state.serverVersion ? 'v' + state.serverVersion : '—'));
   }
 
+  /** 画面とサーバーの版が合っているか（1.8.0 と 1.8.1 のように末尾だけ違うのは画面だけの更新なので一致とみなす） */
+  function sameApiVersion(v) {
+    const mm = (x) => String(x || '').split('.').slice(0, 2).join('.');
+    return mm(v) === mm(CONFIG.VERSION);
+  }
+
   function renderSettingsVersion() {
     $('#stServerVer').textContent = state.serverVersion ? 'v' + state.serverVersion : '—';
     const warn = $('#stVerWarn');
-    const diff = state.serverVersion && state.serverVersion !== CONFIG.VERSION;
+    const diff = state.serverVersion && !sameApiVersion(state.serverVersion);
     warn.hidden = !diff;
     if (diff) warn.textContent = `画面（v${CONFIG.VERSION}）とサーバー（v${state.serverVersion}）のバージョンが違います。GAS の Code.gs を貼り替えて「新バージョン」で再デプロイしてください。`;
     renderModelPicker();
@@ -622,7 +629,7 @@
       await withBusy(e.currentTarget, '確認中…', async () => {
         try {
           const v = await testGas(url);
-          setGasStatus(`✔ つながりました（サーバー v${v || '?'}）${v && v !== CONFIG.VERSION ? '　※画面のバージョンと違います' : ''}`, 'ok');
+          setGasStatus(`✔ つながりました（サーバー v${v || '?'}）${v && !sameApiVersion(v) ? '　※画面のバージョンと違います' : ''}`, 'ok');
         } catch (err) { setGasStatus('✖ ' + (err.message || 'つながりませんでした'), 'error'); }
       });
     });
@@ -2566,6 +2573,7 @@
     });
     $('#atSource').addEventListener('change', updateAddSource);
     $('#addTrackForm').addEventListener('submit', submitAddTrack);
+    bindAddPicker();
     $('#modalAddTrack').addEventListener('click', (e) => {
       if (!bulkRunning) return;
       if (e.target === e.currentTarget || e.target.closest('[data-close]')) {
@@ -2593,8 +2601,123 @@
       url: '音声ファイルの URL（https://〜.mp3 など）'
     }[src] || 'URL';
   }
+  /* ---------- ファイル／フォルダーの選択（v1.8.1） ---------- */
+  const AUDIO_EXT_MIME = {
+    mp3: 'audio/mpeg', m4a: 'audio/mp4', mp4a: 'audio/mp4', aac: 'audio/aac', wav: 'audio/wav',
+    flac: 'audio/flac', ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg', wma: 'audio/x-ms-wma',
+    aif: 'audio/aiff', aiff: 'audio/aiff', webm: 'audio/webm', alac: 'audio/mp4'
+  };
+  let pickedFiles = []; // { file, path }
+  let pickSkipped = 0;
+
+  function fileExt(name) { const m = /\.([^.\/]+)$/.exec(name || ''); return m ? m[1].toLowerCase() : ''; }
+  /** 音声ファイルなら MIME タイプを返す（ブラウザが空を返す .flac / .m4a なども拡張子で判定） */
+  function audioMime(file) {
+    if (file.type && file.type.startsWith('audio/')) return file.type;
+    const byExt = AUDIO_EXT_MIME[fileExt(file.name)];
+    if (byExt) return byExt;
+    if (file.type === 'video/webm' || file.type === 'video/mp4') return file.type.replace('video/', 'audio/');
+    return '';
+  }
+  function isJunkFile(name) { return /^\./.test(name) || /^(desktop\.ini|thumbs\.db)$/i.test(name); }
+  function fmtSize(b) { return b >= 1048576 ? (b / 1048576).toFixed(1) + 'MB' : Math.max(1, Math.round(b / 1024)) + 'KB'; }
+
+  /** 選んだファイルをリストに足す（同じパスは1回だけ） */
+  function addPicked(list) {
+    const subdirs = $('#atSubdirs').checked;
+    const have = new Set(pickedFiles.map((p) => p.path + '|' + p.file.size));
+    list.forEach(({ file, path }) => {
+      const parts = path.split('/');
+      if (parts.some(isJunkFile)) return;
+      // フォルダー選択時：parts[0] は選んだフォルダー自身。3階層以上はサブフォルダー
+      if (!subdirs && parts.length > 2) { pickSkipped++; return; }
+      if (!audioMime(file)) { pickSkipped++; return; }
+      const key = path + '|' + file.size;
+      if (have.has(key)) return;
+      have.add(key);
+      pickedFiles.push({ file, path });
+    });
+    pickedFiles.sort((a, b) => a.path.localeCompare(b.path, 'ja', { numeric: true }));
+    renderPicked();
+  }
+  function clearPicked() {
+    pickedFiles = [];
+    pickSkipped = 0;
+    $('#atFiles').value = '';
+    $('#atFolder').value = '';
+    renderPicked();
+  }
+  function renderPicked() {
+    const box = $('#atPicked');
+    box.hidden = !pickedFiles.length && !pickSkipped;
+    const limit = CONFIG.MAX_UPLOAD_MB * 1024 * 1024;
+    const total = pickedFiles.reduce((s, p) => s + p.file.size, 0);
+    const big = pickedFiles.filter((p) => p.file.size > limit).length;
+    $('#atPickedSum').textContent = `🎵 ${pickedFiles.length} 曲（${fmtSize(total)}）` +
+      (big ? `／${CONFIG.MAX_UPLOAD_MB}MB超 ${big} 件はとばします` : '') +
+      (pickSkipped ? `／音声以外など ${pickSkipped} 件は除外` : '') +
+      (pickedFiles.length > MAX_BULK ? `／※最大 ${MAX_BULK} 件までです` : '');
+    $('#atPickedSum').classList.toggle('is-warn', pickedFiles.length > MAX_BULK);
+    $('#atPickedList').innerHTML = pickedFiles.slice(0, 300).map((p) =>
+      `<li class="${p.file.size > limit ? 'is-over' : ''}"><span class="at-pk-name">${esc(p.path)}</span><span class="at-pk-size">${fmtSize(p.file.size)}</span></li>`).join('') +
+      (pickedFiles.length > 300 ? `<li class="at-pk-more">…ほか ${pickedFiles.length - 300} 件</li>` : '');
+  }
+
+  /** ドロップされたフォルダーを再帰的にたどる */
+  function readEntry(entry, prefix, out) {
+    return new Promise((resolve) => {
+      if (entry.isFile) {
+        entry.file((file) => { out.push({ file, path: prefix + file.name }); resolve(); }, () => resolve());
+      } else if (entry.isDirectory) {
+        const reader = entry.createReader();
+        const all = [];
+        const readBatch = () => reader.readEntries(async (ents) => {
+          if (!ents.length) {
+            for (const en of all) await readEntry(en, prefix + entry.name + '/', out);
+            resolve();
+          } else { all.push(...ents); readBatch(); }
+        }, () => resolve());
+        readBatch();
+      } else resolve();
+    });
+  }
+
+  function bindAddPicker() {
+    $('#atFiles').addEventListener('change', (e) => {
+      addPicked([...e.target.files].map((file) => ({ file, path: file.name })));
+      e.target.value = '';
+    });
+    $('#atFolder').addEventListener('change', (e) => {
+      const files = [...e.target.files];
+      if (!files.length) return;
+      addPicked(files.map((file) => ({ file, path: file.webkitRelativePath || file.name })));
+      e.target.value = '';
+      if (!pickedFiles.length) toast('そのフォルダーには登録できる音声ファイルがありませんでした', true);
+    });
+    $('#atPickedClear').addEventListener('click', clearPicked);
+    const drop = $('#atDrop');
+    ['dragenter', 'dragover'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add('is-over'); }));
+    ['dragleave', 'drop'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); if (ev === 'dragleave' && drop.contains(e.relatedTarget)) return; drop.classList.remove('is-over'); }));
+    drop.addEventListener('drop', async (e) => {
+      const items = [...(e.dataTransfer.items || [])];
+      const entries = items.map((it) => it.webkitGetAsEntry && it.webkitGetAsEntry()).filter(Boolean);
+      const out = [];
+      if (entries.length) {
+        drop.classList.add('is-busy');
+        for (const en of entries) await readEntry(en, '', out);
+        drop.classList.remove('is-busy');
+      } else {
+        [...(e.dataTransfer.files || [])].forEach((file) => out.push({ file, path: file.name }));
+      }
+      const before = pickedFiles.length;
+      addPicked(out);
+      if (pickedFiles.length === before) toast('登録できる音声ファイルが見つかりませんでした', true);
+    });
+  }
+
   function openAddTrack(kind) {
     $('#addTrackForm').reset();
+    clearPicked();
     setAddKind(kind || 'song');
     updateAddSource();
     $('#atProgress').hidden = true;
@@ -2643,13 +2766,14 @@
     let jobs = [];
     const skipped = [];
     if (src === 'upload') {
-      const files = [...f.file.files].sort((a, b) => a.name.localeCompare(b.name, 'ja', { numeric: true }));
-      if (!files.length) { toast('音声ファイルを選んでください', true); return; }
-      if (files.length > MAX_BULK) { toast(`一度に登録できるのは ${MAX_BULK} 件までです（${files.length} 件選ばれています）`, true); return; }
-      files.forEach((file) => {
-        if (!file.type.startsWith('audio/')) { skipped.push(`${file.name}（音声ではありません）`); return; }
+      const files = pickedFiles.slice();
+      if (!files.length) { toast('音声ファイルかフォルダーを選んでください', true); return; }
+      if (files.length > MAX_BULK) { toast(`一度に登録できるのは ${MAX_BULK} 件までです（${files.length} 件選ばれています）。フォルダーを分けて登録してください`, true); return; }
+      files.forEach(({ file }) => {
+        const mime = audioMime(file);
+        if (!mime) { skipped.push(`${file.name}（音声ではありません）`); return; }
         if (file.size > CONFIG.MAX_UPLOAD_MB * 1024 * 1024) { skipped.push(`${file.name}（${CONFIG.MAX_UPLOAD_MB}MB超）`); return; }
-        jobs.push({ file, auto: file.name.replace(/\.[^.]+$/, '') });
+        jobs.push({ file, mime, auto: file.name.replace(/\.[^.]+$/, '') });
       });
     } else {
       const urls = f.url.value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
@@ -2680,7 +2804,7 @@
         try {
           if (j.file) {
             payload.source = 'drive';
-            payload.mimeType = j.file.type;
+            payload.mimeType = j.mime || audioMime(j.file) || 'audio/mpeg';
             payload.fileName = j.file.name;
             payload.fileBase64 = await blobToBase64(j.file);
           } else {

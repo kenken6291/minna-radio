@@ -1107,3 +1107,22 @@ input[type="range"] { accent-color: var(--magenta); }
 /* v1.8.0 AIモデル選択 */
 .st-model { margin: 4px 0 4px; }
 .st-model-hint { font-size: .78rem; margin: 0 0 14px; }
+
+/* ===== v1.8.1 フォルダー／複数ファイルの選択 ===== */
+.at-drop { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 14px 12px; margin-top: 6px; border: 1.5px dashed var(--line); border-radius: 12px; background: rgba(0, 0, 0, .2); transition: border-color .15s, background .15s; text-align: center; }
+.at-drop.is-over { border-color: var(--cyan); background: rgba(63, 230, 255, .08); }
+.at-drop.is-busy { opacity: .6; pointer-events: none; }
+.at-pick-btns { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+.at-drop-hint { font-size: .75rem; color: var(--muted); }
+#addTrackForm .at-sub { margin: 8px 0 0; font-size: .85rem; }
+.at-picked { margin-top: 8px; border: 1px solid var(--line); border-radius: 10px; background: rgba(0, 0, 0, .25); overflow: hidden; }
+.at-picked-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; font-size: .85rem; color: var(--cyan); border-bottom: 1px solid var(--line); }
+.at-picked-head .is-warn { color: var(--magenta); }
+#atPickedSum.is-warn { color: var(--magenta); }
+.at-picked-list { list-style: decimal; margin: 0; padding: 6px 10px 6px 34px; max-height: 180px; overflow-y: auto; font-size: .78rem; }
+.at-picked-list li { padding: 2px 0; }
+.at-picked-list li > span { display: inline-flex; }
+.at-picked-list .at-pk-name { max-width: calc(100% - 64px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.at-picked-list .at-pk-size { float: right; color: var(--muted); }
+.at-picked-list li.is-over { color: var(--magenta); text-decoration: line-through; }
+.at-picked-list .at-pk-more { list-style: none; color: var(--muted); }

@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Dela+Gothic+One&family=DotGothic16&family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=1.8.0">
+<link rel="stylesheet" href="style.css?v=1.8.1">
 </head>
 <body>
 <div class="sky" aria-hidden="true"><div class="horizon"></div><div class="grid-floor"></div></div>
@@ -515,9 +515,20 @@
           <option value="drivelink">Google Drive の共有リンク</option>
           <option value="url">外部の音声ファイル URL</option>
         </select></label>
-      <label class="field" data-src="upload"><span>音声ファイル（<span id="maxMb"></span>MBまで）</span>
-        <input type="file" name="file" accept="audio/*" multiple>
-        <small class="hint">まとめて選べます（最大100件）。ファイル名の順に登録します。</small></label>
+      <div class="field" data-src="upload"><span>音声ファイル（1曲 <span id="maxMb"></span>MBまで）</span>
+        <div class="at-drop" id="atDrop">
+          <div class="at-pick-btns">
+            <label class="btn btn-small btn-ghost file-btn">🎵 ファイルを選ぶ<input type="file" id="atFiles" accept="audio/*,.mp3,.m4a,.aac,.wav,.flac,.ogg,.oga,.opus,.wma,.aif,.aiff,.webm" multiple hidden></label>
+            <label class="btn btn-small btn-ghost file-btn">📁 フォルダーを選ぶ<input type="file" id="atFolder" webkitdirectory directory multiple hidden></label>
+          </div>
+          <small class="at-drop-hint">ここにファイルやフォルダーをドラッグ＆ドロップしても追加できます</small>
+        </div>
+        <label class="switch at-sub"><input type="checkbox" id="atSubdirs" checked><span class="switch-ui"></span><span>サブフォルダーの中の曲も入れる</span></label>
+        <div class="at-picked" id="atPicked" hidden>
+          <div class="at-picked-head"><span id="atPickedSum"></span><button type="button" class="btn btn-small btn-ghost" id="atPickedClear">✕ 選び直す</button></div>
+          <ol class="at-picked-list" id="atPickedList"></ol>
+        </div>
+        <small class="hint">フォルダーを選ぶと、中の音声ファイルだけを自動で拾って登録します（画像・歌詞などはとばします）。まとめて最大100件、フォルダー名→ファイル名の順に登録します。</small></div>
       <label class="field" data-src="link" hidden><span id="atUrlLabel">URL</span>
         <textarea name="url" rows="3" placeholder="https://" spellcheck="false"></textarea>
         <small class="hint">複数あるときは 1行に1つずつ（最大100件）。</small></label>
@@ -805,6 +816,7 @@
         <h4>まとめて登録（最大100件）</h4>
         <ul>
           <li>音声ファイルは、ファイル選択で複数をまとめて選べます（最大100件・1件20MBまで）。ファイル名の順に登録します。</li>
+          <li><b>📁 フォルダーを選ぶ</b>で、アルバムなどのフォルダーごと登録できます。中の音声ファイル（MP3・M4A・WAV・FLAC など）だけを自動で拾い、画像や歌詞ファイルはとばします。フォルダーをドラッグ＆ドロップしても OK。「サブフォルダーの中の曲も入れる」を外すと、選んだフォルダーの直下だけになります。<br><small>※スマホ（とくに iPhone）はフォルダー選択に対応していないことがあります。その場合は「🎵 ファイルを選ぶ」で複数選んでください。</small></li>
           <li>URL・YouTube・Drive の共有リンクは、1行に1つずつ書けばまとめて登録できます。</li>
           <li>再生リストを選んでいるときは「再生リストにも入れる」をオンにすると、登録した話がそのまま再生リストの最後に入ります。</li>
           <li>登録中に「キャンセル」を押すと、残りの登録を中止します（登録済みの分は残ります）。</li>
@@ -1160,8 +1172,8 @@
 <audio id="musicEl" preload="auto" playsinline></audio>
 <audio id="rawEl" preload="auto" playsinline></audio>
 
-<script src="config.js?v=1.8.0"></script>
-<script src="encoder.js?v=1.8.0"></script>
-<script src="app.js?v=1.8.0"></script>
+<script src="config.js?v=1.8.1"></script>
+<script src="encoder.js?v=1.8.1"></script>
+<script src="app.js?v=1.8.1"></script>
 </body>
 </html>
