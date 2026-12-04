@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Dela+Gothic+One&family=DotGothic16&family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=1.9.1">
+<link rel="stylesheet" href="style.css?v=1.10.0">
 </head>
 <body>
 <div class="sky" aria-hidden="true"><div class="horizon"></div><div class="grid-floor"></div></div>
@@ -337,6 +337,7 @@
               <div class="panel-tools">
                 <label class="btn btn-small btn-ghost file-btn">📄 ファイルを取り込む<input type="file" id="scriptFile" accept=".txt,text/plain" hidden></label>
                 <button class="btn btn-small btn-ghost" id="btnDraft">✨ AI で下書き</button>
+                <button class="btn btn-small btn-ghost" id="btnDialogue">🤖 AI同士で会話</button>
               </div>
             </div>
             <div class="lib-row">
@@ -422,6 +423,11 @@
                     <option value="20" selected>20件くらい</option>
                     <option value="30">30件くらい</option>
                     <option value="50">50件くらい</option>
+                    <option value="100">100件くらい</option>
+                    <option value="200">200件くらい</option>
+                    <option value="300">300件くらい</option>
+                    <option value="400">400件くらい</option>
+                    <option value="500">500件くらい</option>
                   </select></label>
                 <div class="prog-ai-use">
                   <label class="switch"><input type="checkbox" id="paiSong" checked><span class="switch-ui"></span><span>🎵 曲</span></label>
@@ -1207,13 +1213,40 @@
   </div>
 </div>
 
+<div class="modal" id="modalDialogue" hidden>
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="dgTitle">
+    <h3 id="dgTitle">🤖 AI同士で掛け合い会話を作る</h3>
+    <form id="dialogueForm">
+      <div class="ex-grid">
+        <label class="field"><span>1人目</span><select name="a" id="dgA"></select></label>
+        <label class="field"><span>2人目</span><select name="b" id="dgB"></select></label>
+      </div>
+      <label class="field"><span>テーマ</span><input type="text" name="theme" maxlength="80" placeholder="例：雨の日に聴きたい曲と、子どものころの思い出"></label>
+      <div class="ex-grid">
+        <label class="field"><span>ブロック数（曲間の回数）</span>
+          <select name="blocks"><option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option><option>6</option><option>8</option><option>10</option><option>12</option><option>15</option><option>20</option></select></label>
+        <label class="field"><span>1ブロックのセリフ数</span>
+          <select name="lines"><option>4</option><option selected>6</option><option>8</option><option>10</option><option>12</option></select></label>
+      </div>
+      <label class="field"><span>話しはじめる人</span>
+        <select name="first"><option value="a" selected>毎回1人目から</option><option value="alt">ブロックごとに交互</option></select></label>
+      <p class="hint">2人のパーソナリティが、それぞれの性格のまま1セリフずつ交互に話して会話を作ります（1人のAIがまとめて書く「AI で下書き」より、やりとりが自然になります）。ブロックが多いと時間がかかります（1ブロック30秒ほど）。できた会話は新しい台本として保存され、自由に書き直せます。</p>
+      <p class="hint" id="dgProgress" aria-live="polite" hidden></p>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" id="dgCancel">キャンセル</button>
+        <button type="submit" class="btn btn-primary">会話を作る</button>
+      </div>
+    </form>
+  </div>
+</div>
+
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <audio id="musicEl" preload="auto" playsinline></audio>
 <audio id="rawEl" preload="auto" playsinline></audio>
 
-<script src="config.js?v=1.9.1"></script>
-<script src="encoder.js?v=1.9.1"></script>
-<script src="app.js?v=1.9.1"></script>
+<script src="config.js?v=1.10.0"></script>
+<script src="encoder.js?v=1.10.0"></script>
+<script src="app.js?v=1.10.0"></script>
 </body>
 </html>

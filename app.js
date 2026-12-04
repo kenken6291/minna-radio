@@ -1,5 +1,5 @@
 /**
- * NEON WAVE RADIO - app.js  v1.9.1
+ * NEON WAVE RADIO - app.js  v1.10.0
  * 認証 / プレイヤー / AI DJ（Gemini TTS）/ ラジオエフェクト / ライブルーム
  * v1.1.0：音声ファイル書き出し / 台本の掛け合い / AIとの対話（声変換）/ パーソナリティ管理
  * v1.2.0：楽曲ライブラリ（20セット）/ 台本の保存（50セット）と曲間の放送順
@@ -18,6 +18,7 @@
  * v1.9.0：ポッドキャストは1話100MBまでアップロード可能（分割アップロード・分割ダウンロード）
  *         AIで番組表を作る（曲・ポッドキャスト・掛け合いをテーマに合わせて Gemini が組み合わせる）
  * v1.9.1：台本一覧から掛け合い（台本）を削除（1件ずつ／選んでまとめて）。番組表・放送順からも外す
+ * v1.10.0：AI同士の掛け合い会話（ブロック数・セリフ数を指定）。AI番組表の項目数に100〜500件、番組表は500件まで
  */
 'use strict';
 (() => {
@@ -3777,6 +3778,8 @@
     const females = state.personas.filter((p) => p.gender === 'female');
     $('#dfA').innerHTML = personaOptions((males[0] || state.personas[0]).id);
     $('#dfB').innerHTML = personaOptions((females[0] || state.personas[1] || state.personas[0]).id);
+    $('#dgA').innerHTML = $('#dfA').innerHTML;
+    $('#dgB').innerHTML = $('#dfB').innerHTML;
   }
 
   function voiceOptions(selected) {
@@ -4347,6 +4350,67 @@
         } catch (err) { toast(err.message, true); }
       });
     });
+
+    // AI同士の掛け合い会話（2人のパーソナリティが交互に話す。1ブロックずつ作ってつなげる）
+    const dg = { running: false, stop: false };
+    $('#btnDialogue').addEventListener('click', () => { $('#dgProgress').hidden = true; openModal('modalDialogue'); });
+    $('#dgCancel').addEventListener('click', () => {
+      if (dg.running) { dg.stop = true; $('#dgProgress').textContent = '今のブロックが終わったら止めます…'; return; }
+      closeModal('modalDialogue');
+    });
+    $('#dialogueForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (dg.running) return;
+      const f = e.target;
+      if (f.a.value === f.b.value) { toast('1人目と2人目は別のパーソナリティを選んでください', true); return; }
+      if (state.scripts.length >= state.scriptsMax) { toast(`台本は ${state.scriptsMax} セットまでです`, true); return; }
+      const total = Number(f.blocks.value) || 3;
+      const lines = Number(f.lines.value) || 6;
+      const theme = f.theme.value.trim();
+      const prog = $('#dgProgress');
+      const btn = f.querySelector('button[type=submit]');
+      const blocks = [];   // [[{who,name,text}], ...]
+      let failed = '';
+      dg.running = true; dg.stop = false;
+      $('#modalDialogue').dataset.locked = '1';
+      prog.hidden = false;
+      try {
+        await withBusy(btn, '会話を作っています…', async () => {
+          let chars = 0;
+          for (let i = 0; i < total; i++) {
+            if (dg.stop) break;
+            prog.textContent = `ブロック ${i + 1} / ${total} を作っています…`;
+            try {
+              const prev = blocks.flat().slice(-24).map((l) => ({ who: l.who, text: l.text }));
+              const d = await api('script_dialogue', {
+                cast: [f.a.value, f.b.value], theme, blocks: total, block: i, lines,
+                first: f.first.value === 'alt' ? i % 2 : 0, prev
+              });
+              const ls = d.lines || [];
+              chars += ls.reduce((n, l) => n + l.name.length + l.text.length + 2, 0) + 4;
+              if (chars > 19500) { failed = '台本の文字数の上限に近づいたので、ここまでにしました'; break; }
+              blocks.push(ls);
+            } catch (err) { failed = err.message; break; }
+          }
+        });
+        delete $('#modalDialogue').dataset.locked;
+        if (!blocks.length) { toast(failed || '会話を作れませんでした', true); prog.textContent = failed || ''; return; }
+        const text = blocks.map((ls) => ls.map((l) => `${l.name}：${l.text}`).join('\n')).join('\n---\n');
+        const cast = {};
+        [f.a.value, f.b.value].forEach((id) => { const p = personaById(id); if (p.name) cast[p.name] = id; });
+        const title = ((theme || 'AI同士の会話') + (blocks.length < total ? `（${blocks.length}ブロック）` : '')).slice(0, 40);
+        const sc = await createScript(title, text, cast);
+        if (sc) await saveCurrentScript();
+        closeModal('modalDialogue');
+        if (blocks.length < total) toast(`${blocks.length} / ${total} ブロックで保存しました${failed ? '（' + failed + '）' : '（途中で止めました）'}`, !!failed);
+        else toast(`AI同士の会話（${blocks.length}ブロック）を台本にしました`);
+      } catch (err) {
+        toast(err.message, true);
+      } finally {
+        dg.running = false; dg.stop = false;
+        delete $('#modalDialogue').dataset.locked;
+      }
+    });
   }
 
   /* =========================================================
@@ -4529,14 +4593,14 @@
   /* ---------- AIで番組表を作る（v1.9.0） ---------- */
   /** AI に渡す素材の一覧（番号は番組表と同じ表記） */
   function progAiCatalog() {
-    const songs = librarySongs().slice(0, 300).map((t, i) => ({ no: `曲${i + 1}`, title: t.title, artist: t.source === 'youtube' ? 'YouTube' : (t.artist || '') }));
+    const songs = librarySongs().slice(0, 500).map((t, i) => ({ no: `曲${i + 1}`, title: t.title, artist: t.source === 'youtube' ? 'YouTube' : (t.artist || '') }));
     const pods = [];
     podShowKeys().forEach((key, si) => showEpisodes(key).forEach((t, ei) => {
-      if (pods.length < 300) pods.push({ no: `ポ${si + 1}-${ei + 1}`, show: showLabel(key), title: t.title, desc: (t.description || '').slice(0, 60) });
+      if (pods.length < 500) pods.push({ no: `ポ${si + 1}-${ei + 1}`, show: showLabel(key), title: t.title, desc: (t.description || '').slice(0, 60) });
     }));
     const talks = [];
     state.scripts.forEach((sc, si) => blocksOf(sc).forEach((b, bi) => {
-      if (talks.length < 200) talks.push({ no: `掛${si + 1}-${bi + 1}`, title: sc.title, cast: castLabel(b), line: (b.lines[0] && b.lines[0].text || '').slice(0, 50) });
+      if (talks.length < 300) talks.push({ no: `掛${si + 1}-${bi + 1}`, title: sc.title, cast: castLabel(b), line: (b.lines[0] && b.lines[0].text || '').slice(0, 50) });
     }));
     return { songs, pods, talks };
   }
@@ -4562,7 +4626,7 @@
         if (!uniq.length) { toast('AIの番組表に使える番号がありませんでした。もう一度お試しください', true); return; }
         if (state.program.length && !confirm(`AIが ${uniq.length} 件の番組表を作りました${d.title ? `（「${d.title}」）` : ''}。\n今の番組表と置き換えますか？`)) return;
         stopProgram();
-        state.program = uniq.slice(0, 300);
+        state.program = uniq.slice(0, 500);
         programChanged();
         const ol = $('#progList');
         if (ol) ol.scrollTop = 0;
@@ -4716,14 +4780,14 @@
       const { items, bad } = parseProgramText($('#progInput').value);
       if (!items.length) { toast(bad.length ? `番号が見つかりません：${bad.join('、')}` : '番号を入力してください', true); return; }
       if (state.program.length && !confirm('今の番組表を、入力した順番で置き換えますか？')) return;
-      state.program = items.slice(0, 300);
+      state.program = items.slice(0, 500);
       programChanged();
       toast(bad.length ? `${items.length} 件で作りました（見つからない番号：${bad.join('、')}）` : `${items.length} 件の番組表を作りました`, !!bad.length);
     });
     $('#btnProgAppend').addEventListener('click', () => {
       const { items, bad } = parseProgramText($('#progInput').value);
       if (!items.length) { toast(bad.length ? `番号が見つかりません：${bad.join('、')}` : '番号を入力してください', true); return; }
-      state.program = state.program.concat(items).slice(0, 300);
+      state.program = state.program.concat(items).slice(0, 500);
       programChanged();
       toast(bad.length ? `追加しました（見つからない番号：${bad.join('、')}）` : `${items.length} 件を後ろに追加しました`, !!bad.length);
     });
@@ -4767,14 +4831,14 @@
       const sh = e.target.closest('[data-pshow]');
       const pl = e.target.closest('[data-ppl]');
       if (!s && !k && !sh && !pl) return;
-      if (state.program.length >= 300) { toast('番組表は300件までです', true); return; }
+      if (state.program.length >= 500) { toast('番組表は500件までです', true); return; }
       if (sh || pl) {
         // 番組まるごと（聞く順）・再生リスト（リストの順）を1話ずつ並べる
         const ts = sh ? listenQueue(podShowKeys()[Number(sh.dataset.pshow)]) : plTracks(plById(pl.dataset.ppl));
         if (!ts.length) { toast('入れられるエピソードがありません', true); return; }
-        const room = 300 - state.program.length;
+        const room = 500 - state.program.length;
         state.program = state.program.concat(progItemsFromTracks(ts.slice(0, room)));
-        toast(ts.length > room ? `${room}話を追加しました（番組表は300件までです）` : `${ts.length}話を追加しました`, ts.length > room);
+        toast(ts.length > room ? `${room}話を追加しました（番組表は500件までです）` : `${ts.length}話を追加しました`, ts.length > room);
       } else {
         state.program.push(s ? { t: 's', id: s.dataset.psong } : { t: 'k', sid: k.dataset.ptalk, b: Number(k.dataset.pb) });
       }

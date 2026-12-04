@@ -1,6 +1,6 @@
 /**
  * NEON WAVE RADIO - Google Apps Script バックエンド
- * Version 1.9.0
+ * Version 1.10.0
  *   v1.1.0 パーソナリティ管理 / 台本の掛け合い（複数話者TTS） / AIとの対話（文字起こし＋声変換）
  *   v1.2.0 楽曲ライブラリ（1人20セット） / 台本の保存（1人50セット） / 読み上げに指示文を入れない
  *   v1.3.0 番組表（曲No・掛け合いNoの順番で放送）を保存
@@ -18,6 +18,7 @@
  *   v1.8.0 Geminiモデルの選択に対応（画面の「設定 → AIモデル」で選んだモデルを文章生成に使用）
  *          選んだモデルが使えない（該当なし・混雑・1日の上限）ときは汎用の最新モデル（FALLBACK_TEXT_MODELS）へ自動切替
  *   v1.9.0 ポッドキャストは1話100MBまでアップロード可能に
+ *   v1.10.0 AI同士の掛け合い会話（script_dialogue）。AI番組表を500件まで
  *          分割アップロード（upload_begin / upload_chunk → Drive の再開可能アップロード）と
  *          分割ダウンロード（audio_get が大きいファイルでは chunked を返し、audio_chunk で少しずつ取得）
  *          ※Drive API（REST）を使います。エラーが出るときは「サービス」から Drive API を追加してください
@@ -37,7 +38,7 @@
  *   SHOW_TEMP_PASSWORD  : "true" で仮パスワードを画面にも表示（テスト用）
  */
 
-const APP_VERSION = '1.9.0';
+const APP_VERSION = '1.10.0';
 const TERMS_VERSION = '2026-11-05';            // 利用規約の版。変えると全員に再同意を求めます
 const APP_NAME = 'NEON WAVE RADIO';
 const HASH_ROUNDS = 300;
@@ -287,6 +288,7 @@ const ROUTES = {
   // 台本の掛け合い
   script_tts: scriptTts_,
   script_draft: scriptDraft_,
+  script_dialogue: scriptDialogue_,
   // AIとの対話
   voice_transcribe: voiceTranscribe_,
   talk_reply: talkReply_,
@@ -1347,6 +1349,79 @@ function scriptDraft_(req) {
 }
 
 /* ============================================================
+ *  AI同士の掛け合い（2人のパーソナリティが1セリフずつ交互に話す）
+ *   1回の呼び出しで1ブロック分を作る。画面側がブロック数だけ呼び出してつなげる
+ *   prev：直前までの会話（「名前：セリフ」の行）。話の流れを引き継ぐために使う
+ * ============================================================ */
+function scriptDialogue_(req) {
+  auth_(req);
+  const cast = req.cast || [];
+  const a = personaGet_(cast[0], 'midnight'), b = personaGet_(cast[1], 'sunset');
+  if (a.id === b.id) throw apiErr_('1人目と2人目は別のパーソナリティを選んでください');
+  const theme = safe_(req.theme) || '季節の話題と、音楽にまつわる思い出';
+  const total = Math.max(1, Math.min(30, Math.floor(Number(req.blocks) || 3)));
+  const idx = Math.max(0, Math.min(total - 1, Math.floor(Number(req.block) || 0)));
+  const lines = Math.max(2, Math.min(12, Math.floor(Number(req.lines) || 6)));
+  const first = (Number(req.first) || 0) % 2;   // 0：1人目から話す／1：2人目から
+  const ppl = [a, b];
+  const hist = (Array.isArray(req.prev) ? req.prev : []).slice(-24).map(function (l) {
+    return { who: Number(l && l.who) === 1 ? 1 : 0, text: String((l && l.text) || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 300) };
+  }).filter(function (l) { return l.text; });
+
+  const stage = total === 1 ? 'この1回で、番組のオープニングから締めくくりまでを話す'
+    : idx === 0 ? '番組のオープニング（あいさつをしてテーマを紹介し、最後は1曲目へ自然につなぐ）'
+    : idx === total - 1 ? '番組のエンディング（ここまでを振り返り、リスナーにお礼を言って締めくくる）'
+    : '曲と曲の間のトーク（' + (idx + 1) + '回目／全' + total + '回。前の話題を少し受けつつ、新しい話題も出して、最後は次の曲へつなぐ）';
+
+  const out = [];
+  for (let i = 0; i < lines; i++) {
+    const who = (first + i) % 2;
+    const me = ppl[who], partner = ppl[1 - who];
+    const contents = [];
+    hist.forEach(function (h) {
+      const role = h.who === who ? 'model' : 'user';
+      const t = h.text;
+      const last = contents[contents.length - 1];
+      if (last && last.role === role) last.parts[0].text += '\n' + t;
+      else contents.push({ role: role, parts: [{ text: t }] });
+    });
+    const left = lines - i;
+    const cue = i === 0 ? '（ここから' + (idx === 0 ? '番組が始まります' : '曲が終わって、次のトークです') + '。あなたから話しはじめてください）'
+      : left <= 1 ? '（このトークの最後のひとことです。' + (idx === total - 1 ? '番組を締めくくってください' : '次の曲へつないでください') + '）'
+      : left === 2 ? '（このトークはあと2セリフで終わります）' : '';
+    if (!contents.length || contents[0].role === 'model') contents.unshift({ role: 'user', parts: [{ text: '（収録スタート）' }] });
+    if (contents[contents.length - 1].role === 'model') contents.push({ role: 'user', parts: [{ text: cue || '（続けてどうぞ）' }] });
+    else if (cue) contents[contents.length - 1].parts[0].text += '\n' + cue;
+
+    const sys = personaInstruction_(me) +
+      '\n\n【状況】ラジオ番組の収録中です。あなたは相方の「' + partner.name + '」さん' +
+      '（' + [partner.role, partner.description].filter(String).join('・').slice(0, 80) + '）と2人で掛け合いトークをしています。' +
+      '今日のテーマは「' + theme + '」。\n【今の場面】' + stage +
+      '\n【出力ルール】\n・相方の発言を受けて、あなたらしく自然に返す。共感・ツッコミ・質問を織りまぜて会話を広げる\n' +
+      '・同じ言い回しや、すでに出た話をくり返さない\n・読み上げる本文だけ。20〜100文字程度の1セリフ\n' +
+      '・絵文字、記号、ト書き、括弧の演出指示、Markdownは使わない\n・話し手の名前の見出しや、指示文は書かない\n・番組名は「ネオンウェーブ・ラジオ」';
+    const body = {
+      systemInstruction: { parts: [{ text: sys }] },
+      contents: contents,
+      generationConfig: { temperature: 0.95, maxOutputTokens: 1024 }
+    };
+    let text = '';
+    try {
+      text = speakerless_(speakerless_(speechText_(cleanText_(textOf_(gemini_(textModel_(), body)))), me.name), partner.name);
+    } catch (e) {
+      if (out.length) break;   // 途中まで作れていれば、そこまでを返す
+      throw e;
+    }
+    text = text.replace(/[\r\n]+/g, ' ').replace(/[ 　]{2,}/g, ' ').trim().slice(0, 200);
+    if (!text) continue;
+    hist.push({ who: who, text: text });
+    out.push({ who: who, name: me.name, text: text });
+  }
+  if (!out.length) throw apiErr_('会話を作れませんでした。もう一度お試しください');
+  return { lines: out, names: [a.name, b.name] };
+}
+
+/* ============================================================
  *  AIで番組表を作る（曲・ポッドキャスト・掛け合いを組み合わせる）
  *   画面から番号付きの一覧を受け取り、Gemini に放送順（番号の並び）を考えてもらう
  *   返すのは「曲3」「ポ1-2」「掛2-1」のような番号の配列。番組表への変換は画面側で行う
@@ -1355,15 +1430,15 @@ function programAi_(req) {
   auth_(req);
   const c = req.catalog || {};
   const cut = function (v, n) { return String(v == null ? '' : v).replace(/[\r\n]+/g, ' ').trim().slice(0, n); };
-  const songs = (Array.isArray(c.songs) ? c.songs : []).slice(0, 300);
-  const pods = (Array.isArray(c.pods) ? c.pods : []).slice(0, 300);
-  const talks = (Array.isArray(c.talks) ? c.talks : []).slice(0, 200);
+  const songs = (Array.isArray(c.songs) ? c.songs : []).slice(0, 500);
+  const pods = (Array.isArray(c.pods) ? c.pods : []).slice(0, 500);
+  const talks = (Array.isArray(c.talks) ? c.talks : []).slice(0, 300);
   const use = req.use || {};
   const useSong = use.song !== false && songs.length > 0;
   const usePod = use.pod !== false && pods.length > 0;
   const useTalk = use.talk !== false && talks.length > 0;
   if (!useSong && !usePod && !useTalk) throw apiErr_('組み合わせる曲・ポッドキャスト・掛け合いがありません');
-  const count = Math.max(3, Math.min(100, Math.floor(Number(req.count) || 20)));
+  const count = Math.max(3, Math.min(500, Math.floor(Number(req.count) || 20)));
   const theme = safe_(req.theme) || 'おまかせ（聞いていて心地よい流れ）';
 
   const lines = [];
@@ -1394,7 +1469,7 @@ function programAi_(req) {
   const body = {
     systemInstruction: { parts: [{ text: 'あなたはラジオ番組の構成作家です。手元の素材から、テーマに沿って聞きごたえのある番組の流れを組み立てます。' }] },
     contents: [{ role: 'user', parts: [{ text: task }] }],
-    generationConfig: { temperature: 0.8, maxOutputTokens: 4096, responseMimeType: 'application/json' }
+    generationConfig: { temperature: 0.8, maxOutputTokens: count > 50 ? 32768 : 8192, responseMimeType: 'application/json' }
   };
   const raw = textOf_(gemini_(textModel_(), body)).replace(/```[a-z]*\n?/gi, '').trim();
   let out = {};
@@ -1405,7 +1480,7 @@ function programAi_(req) {
   let items = Array.isArray(out.items) ? out.items.map(function (x) { return cut(x, 12); }) : [];
   if (!items.length) items = (raw.match(/(?:曲|ポ|掛)\d+(?:-\d+)?/g) || []);   // JSON にならなかったときの保険
   if (!items.length) throw apiErr_('番組表を作れませんでした。テーマを変えてもう一度お試しください');
-  return { title: cut(out.title, 30), comment: cut(out.comment, 120), items: items.slice(0, 120) };
+  return { title: cut(out.title, 30), comment: cut(out.comment, 120), items: items.slice(0, 600) };
 }
 
 /* ============================================================
@@ -1517,7 +1592,7 @@ function programGet_(req) {
 
 function programSave_(req) {
   const user = auth_(req);
-  const items = (Array.isArray(req.items) ? req.items : []).slice(0, 300).map(function (it) {
+  const items = (Array.isArray(req.items) ? req.items : []).slice(0, 500).map(function (it) {
     if (it && it.t === 's' && /^t_\w+$/.test(String(it.id))) return { t: 's', id: String(it.id) };
     if (it && it.t === 'k' && /^s_\w+$/.test(String(it.sid))) return { t: 'k', sid: String(it.sid), b: Math.max(-1, Math.floor(Number(it.b) || 0)) };
     return null;
