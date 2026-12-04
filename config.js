@@ -6,7 +6,7 @@
  */
 const CONFIG = {
   APP_NAME: "NEON WAVE RADIO",
-  VERSION: "1.8.2",
+  VERSION: "1.9.0",
 
   // GAS Web アプリの URL（デプロイ後に貼り替え）
   GAS_URL: "https://script.google.com/macros/s/AKfycbw_aR-6dDuVc0mjwSHuHzynUnNM27i1CqOy2ayHE_VEpCIb1sYNQGndBLf9yQM4zu65/exec",
@@ -19,8 +19,15 @@ const CONFIG = {
   // ライブルームのポーリング間隔（ミリ秒）
   ROOM_POLL_INTERVAL_MS: 3000,
 
-  // アップロード上限（GAS の制約上 20MB 程度まで推奨）
+  // アップロード上限：曲（MB）
   MAX_UPLOAD_MB: 20,
+  // アップロード上限：ポッドキャスト（MB）。GAS の MAX_PODCAST_UPLOAD_BYTES と合わせてください
+  MAX_PODCAST_UPLOAD_MB: 100,
+  // 大きいファイルの分割サイズ（MB）。これより大きいファイルは小分けにして送ります
+  DIRECT_UPLOAD_MB: 8,       // これ以下は1回で送る
+  UPLOAD_CHUNK_MB: 4,        // アップロードの1回分（0.25MB 単位）
+  DOWNLOAD_CHUNK_MB: 8,      // 再生用ダウンロードの1回分
+  DOWNLOAD_PARALLEL: 3,      // 同時にダウンロードする数
 
   // ルームでの音声投稿の最大秒数
   MAX_VOICE_SEC: 60,

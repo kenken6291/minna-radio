@@ -1,6 +1,6 @@
 /**
  * NEON WAVE RADIO - Google Apps Script バックエンド
- * Version 1.8.0
+ * Version 1.9.0
  *   v1.1.0 パーソナリティ管理 / 台本の掛け合い（複数話者TTS） / AIとの対話（文字起こし＋声変換）
  *   v1.2.0 楽曲ライブラリ（1人20セット） / 台本の保存（1人50セット） / 読み上げに指示文を入れない
  *   v1.3.0 番組表（曲No・掛け合いNoの順番で放送）を保存
@@ -17,6 +17,11 @@
  *          読み上げ前に指示文（「〜で読み上げてください」等）を取り除く、文字起こしで間があっても最後まで書き起こす
  *   v1.8.0 Geminiモデルの選択に対応（画面の「設定 → AIモデル」で選んだモデルを文章生成に使用）
  *          選んだモデルが使えない（該当なし・混雑・1日の上限）ときは汎用の最新モデル（FALLBACK_TEXT_MODELS）へ自動切替
+ *   v1.9.0 ポッドキャストは1話100MBまでアップロード可能に
+ *          分割アップロード（upload_begin / upload_chunk → Drive の再開可能アップロード）と
+ *          分割ダウンロード（audio_get が大きいファイルでは chunked を返し、audio_chunk で少しずつ取得）
+ *          ※Drive API（REST）を使います。エラーが出るときは「サービス」から Drive API を追加してください
+ *          AIで番組表を作る（program_ai：曲・ポッドキャスト・掛け合いの一覧から Gemini が放送順を組み立てる）
  *
  * スクリプトプロパティ（プロジェクトの設定 > スクリプト プロパティ）
  *   GEMINI_API_KEY      : Gemini API キー（必須）
@@ -32,7 +37,7 @@
  *   SHOW_TEMP_PASSWORD  : "true" で仮パスワードを画面にも表示（テスト用）
  */
 
-const APP_VERSION = '1.8.0';
+const APP_VERSION = '1.9.0';
 const TERMS_VERSION = '2026-11-05';            // 利用規約の版。変えると全員に再同意を求めます
 const APP_NAME = 'NEON WAVE RADIO';
 const HASH_ROUNDS = 300;
@@ -42,7 +47,12 @@ const LOCK_MINUTES = 15;
 const ACTIVE_WINDOW_MS = 60 * 1000;      // ルーム在席判定
 const TOUCH_INTERVAL_MS = 15 * 1000;     // lastSeen 更新間隔
 const ROOM_IDLE_CLOSE_MS = 30 * 60 * 1000; // 無人30分で自動クローズ
-const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
+const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;           // 曲のアップロード上限
+const MAX_PODCAST_UPLOAD_BYTES = 100 * 1024 * 1024;  // ポッドキャストのアップロード上限（config.js の MAX_PODCAST_UPLOAD_MB と合わせる）
+const UPLOAD_CHUNK_UNIT = 256 * 1024;                // 分割アップロードは 256KB の倍数
+const MAX_CHUNK_BYTES = 16 * 1024 * 1024;            // 1回で受け取る分割の上限
+const UPLOAD_SESSION_SEC = 6 * 60 * 60;              // 分割アップロードの有効時間（CacheService の上限）
+const AUDIO_INLINE_MAX = 12 * 1024 * 1024;           // これより大きい音声は分割して返す
 const MAX_VOICE_BYTES = 5 * 1024 * 1024;
 const MAX_STT_BYTES = 12 * 1024 * 1024;        // 文字起こし用の音声（base64前）
 const MAX_CUSTOM_PERSONAS = 20;                // 1人あたりのパーソナリティ上限
@@ -244,6 +254,10 @@ const ROUTES = {
   track_delete: trackDelete_,
   track_update: trackUpdate_,
   audio_get: audioGet_,
+  audio_chunk: audioChunk_,
+  // 大きいファイルの分割アップロード
+  upload_begin: uploadBegin_,
+  upload_chunk: uploadChunk_,
   // ポッドキャストの並び順・聞く順
   show_order_save: showOrderSave_,
   listen_order_save: listenOrderSave_,
@@ -269,6 +283,7 @@ const ROUTES = {
   // 番組表
   program_get: programGet_,
   program_save: programSave_,
+  program_ai: programAi_,
   // 台本の掛け合い
   script_tts: scriptTts_,
   script_draft: scriptDraft_,
@@ -853,14 +868,14 @@ function trackAdd_(req) {
     rec.shareGroups = JSON.stringify(sh.groups);
   }
 
-  applySource_(rec, req, source, title);
+  applySource_(rec, req, source, title, user.userId, kind);
 
   withLock_(function () { append_('Tracks', rec); });
   return { track: publicTrack_(rec, user), message: '「' + title + '」を登録しました' };
 }
 
 /** 登録元（YouTube / 外部URL / Drive）を rec に書き込む。登録と差し替えで共通 */
-function applySource_(rec, req, source, title) {
+function applySource_(rec, req, source, title, userId, kind) {
   rec.source = source;
   rec.url = ''; rec.fileId = ''; rec.youtubeId = ''; rec.mimeType = '';
   if (source === 'youtube') {
@@ -873,9 +888,19 @@ function applySource_(rec, req, source, title) {
     if (!/^https:\/\//.test(u)) throw apiErr_('外部URLは https:// で始まる音声ファイルのURLを入力してください');
     rec.url = u;
   } else if (source === 'drive') {
-    if (req.fileBase64) {
+    if (req.uploadId) {
+      // 分割アップロード済みのファイル
+      const up = uploadGet_(req.uploadId);
+      if (!up || up.userId !== userId || !up.fileId) throw apiErr_('アップロードが完了していないか、期限が切れました。もう一度選び直してください');
+      let file;
+      try { file = DriveApp.getFileById(up.fileId); } catch (e) { throw apiErr_('アップロードしたファイルが見つかりません。もう一度お試しください'); }
+      rec.fileId = up.fileId;
+      rec.mimeType = up.mime || file.getMimeType();
+      CacheService.getScriptCache().remove('up_' + req.uploadId);
+    } else if (req.fileBase64) {
       const bytes = Utilities.base64Decode(req.fileBase64);
-      if (bytes.length > MAX_UPLOAD_BYTES) throw apiErr_('ファイルが大きすぎます（上限20MB）');
+      const lim = uploadLimit_(kind);
+      if (bytes.length > lim) throw apiErr_('ファイルが大きすぎます（上限' + Math.round(lim / 1048576) + 'MB）');
       const mime = String(req.mimeType || 'audio/mpeg');
       if (!/^audio\//.test(mime)) throw apiErr_('音声ファイルを選択してください');
       const name = String(req.fileName || (title + '.mp3')).replace(/[\\/:*?"<>|]/g, '_');
@@ -908,7 +933,7 @@ function trackUpdate_(req) {
   let newRec = null;
   if (d.source) {
     newRec = {};
-    applySource_(newRec, d, String(d.source), title);
+    applySource_(newRec, d, String(d.source), title, user.userId, pre.kind);
   }
   return withLock_(function () {
     const t = readAll_('Tracks').filter(function (r) { return r.id === d.id; })[0];
@@ -949,15 +974,138 @@ function trackDelete_(req) {
   });
 }
 
+/** この会員がこの音声を聞けるか（分割ダウンロードで何度も呼ばれるので10分キャッシュ） */
+function audioAllowed_(user, fileId) {
+  if (!fileId) return false;
+  const cache = CacheService.getScriptCache();
+  const key = 'av_' + user.userId + '_' + fileId;
+  if (cache.get(key) === '1') return true;
+  const ctx = shareCtx_();
+  const ok = readAll_('Tracks').some(function (t) { return t.fileId === fileId && canView_(t, user, ctx); }) ||
+             readAll_('RoomMessages').some(function (m) { return m.fileId === fileId; });
+  if (ok) cache.put(key, '1', 600);
+  return ok;
+}
+
 function audioGet_(req) {
   const user = auth_(req);
   const fileId = String(req.fileId || '');
-  const ctx = shareCtx_();
-  const allowed = readAll_('Tracks').some(function (t) { return t.fileId === fileId && canView_(t, user, ctx); }) ||
-                  readAll_('RoomMessages').some(function (m) { return m.fileId === fileId; });
-  if (!fileId || !allowed) throw apiErr_('この音声は再生できません');
-  const blob = DriveApp.getFileById(fileId).getBlob();
+  if (!audioAllowed_(user, fileId)) throw apiErr_('この音声は再生できません');
+  const file = DriveApp.getFileById(fileId);
+  const size = file.getSize();
+  // 大きいファイルは分割して返す（画面が audio_chunk で少しずつ取りに来る）
+  if (size > AUDIO_INLINE_MAX) return { chunked: true, size: size, mimeType: file.getMimeType() };
+  const blob = file.getBlob();
   return { base64: Utilities.base64Encode(blob.getBytes()), mimeType: blob.getContentType() };
+}
+
+/** 音声の一部（offset から length バイト）を返す */
+function audioChunk_(req) {
+  const user = auth_(req);
+  const fileId = String(req.fileId || '');
+  if (!audioAllowed_(user, fileId)) throw apiErr_('この音声は再生できません');
+  const offset = Math.max(0, Math.floor(Number(req.offset) || 0));
+  const length = Math.min(MAX_CHUNK_BYTES, Math.max(1, Math.floor(Number(req.length) || 0)));
+  const res = UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(fileId) + '?alt=media&supportsAllDrives=true', {
+    method: 'get',
+    headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken(), Range: 'bytes=' + offset + '-' + (offset + length - 1) },
+    muteHttpExceptions: true
+  });
+  const code = res.getResponseCode();
+  if (code !== 206 && code !== 200) throw apiErr_('音声の読み込みに失敗しました（' + code + '）' + driveApiHint_(res));
+  let bytes = res.getContent();
+  if (code === 200 && (offset > 0 || bytes.length > length)) bytes = bytes.slice(offset, offset + length);   // Range 非対応時の保険
+  return { base64: Utilities.base64Encode(bytes) };
+}
+
+/* ============================================================
+ *  大きいファイルの分割アップロード（Drive の再開可能アップロード）
+ *   1. upload_begin：Drive にアップロード枠を作り、uploadId を返す
+ *   2. upload_chunk：画面から届いた分割（base64）を順に Drive へ送る
+ *   3. track_add / track_update に uploadId を渡して登録
+ * ============================================================ */
+function uploadLimit_(kind) { return kind === 'podcast' ? MAX_PODCAST_UPLOAD_BYTES : MAX_UPLOAD_BYTES; }
+
+function uploadGet_(id) {
+  if (!/^u_\w+$/.test(String(id || ''))) return null;
+  const v = CacheService.getScriptCache().get('up_' + id);
+  return v ? JSON.parse(v) : null;
+}
+function uploadPut_(id, s) { CacheService.getScriptCache().put('up_' + id, JSON.stringify(s), UPLOAD_SESSION_SEC); }
+
+function driveApiHint_(res) {
+  const t = String(res.getContentText() || '');
+  if (/has not been used|is disabled|accessNotConfigured/i.test(t)) return '。GAS エディタの「サービス」で Drive API を追加してから、もう一度デプロイしてください';
+  return '';
+}
+
+function uploadBegin_(req) {
+  const user = auth_(req);
+  const kind = req.kind === 'podcast' ? 'podcast' : 'song';
+  const size = Math.floor(Number(req.size) || 0);
+  const limit = uploadLimit_(kind);
+  if (size <= 0) throw apiErr_('ファイルが空です');
+  if (size > limit) throw apiErr_('ファイルが大きすぎます（上限' + Math.round(limit / 1048576) + 'MB）');
+  const mime = String(req.mimeType || 'audio/mpeg');
+  if (!/^audio\//.test(mime)) throw apiErr_('音声ファイルを選択してください');
+  const name = String(req.fileName || 'audio.mp3').replace(/[\\/:*?"<>|]/g, '_').slice(0, 200);
+  const res = UrlFetchApp.fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true', {
+    method: 'post',
+    contentType: 'application/json; charset=UTF-8',
+    headers: {
+      Authorization: 'Bearer ' + ScriptApp.getOAuthToken(),
+      'X-Upload-Content-Type': mime,
+      'X-Upload-Content-Length': String(size)
+    },
+    payload: JSON.stringify({ name: name, mimeType: mime, parents: [folder_().getId()] }),
+    muteHttpExceptions: true
+  });
+  const h = res.getHeaders();
+  const loc = h.Location || h.location;
+  if (res.getResponseCode() !== 200 || !loc) throw apiErr_('アップロードの準備に失敗しました（' + res.getResponseCode() + '）' + driveApiHint_(res));
+  const id = 'u_' + randStr_(16);
+  uploadPut_(id, { userId: user.userId, loc: loc, size: size, next: 0, fileId: '', mime: mime });
+  return { uploadId: id };
+}
+
+function uploadChunk_(req) {
+  const user = auth_(req);
+  const id = String(req.uploadId || '');
+  const s = uploadGet_(id);
+  if (!s || s.userId !== user.userId) throw apiErr_('アップロードの期限が切れました。もう一度選び直してください', 'UPLOAD');
+  if (s.fileId) return { next: s.size, done: true };
+  const offset = Math.floor(Number(req.offset) || 0);
+  if (offset < s.next) return { next: s.next, done: false };     // もう届いている分（再送）はとばす
+  if (offset > s.next) throw apiErr_('アップロードの順番がずれました。もう一度お試しください', 'UPLOAD');
+  const bytes = Utilities.base64Decode(String(req.base64 || ''));
+  if (!bytes.length || bytes.length > MAX_CHUNK_BYTES) throw apiErr_('分割データが不正です', 'UPLOAD');
+  const end = offset + bytes.length - 1;
+  if (end >= s.size) throw apiErr_('ファイルの大きさが合いません', 'UPLOAD');
+  if (end + 1 < s.size && bytes.length % UPLOAD_CHUNK_UNIT !== 0) throw apiErr_('分割サイズが不正です', 'UPLOAD');
+  const res = UrlFetchApp.fetch(s.loc, {
+    method: 'put',
+    contentType: s.mime,
+    headers: { 'Content-Range': 'bytes ' + offset + '-' + end + '/' + s.size },
+    payload: bytes,
+    muteHttpExceptions: true
+  });
+  const code = res.getResponseCode();
+  if (code === 308) {
+    const r = res.getHeaders().Range || res.getHeaders().range || '';
+    const m = String(r).match(/-(\d+)$/);
+    s.next = m ? Number(m[1]) + 1 : 0;
+    uploadPut_(id, s);
+    return { next: s.next, done: false };
+  }
+  if (code === 200 || code === 201) {
+    const j = JSON.parse(res.getContentText() || '{}');
+    s.fileId = j.id;
+    s.next = s.size;
+    uploadPut_(id, s);
+    return { next: s.size, done: true };
+  }
+  if (code === 404 || code === 410) throw apiErr_('アップロードの期限が切れました。もう一度選び直してください', 'UPLOAD');
+  throw apiErr_('アップロードに失敗しました（' + code + '）' + driveApiHint_(res));
 }
 
 function publicTrack_(t, user) {
@@ -1196,6 +1344,68 @@ function scriptDraft_(req) {
   const text = textOf_(gemini_(textModel_(), body)).replace(/```[a-z]*\n?/gi, '').replace(/[*#`]/g, '').trim();
   if (!text) throw apiErr_('台本を作れませんでした。もう一度お試しください');
   return { text: text };
+}
+
+/* ============================================================
+ *  AIで番組表を作る（曲・ポッドキャスト・掛け合いを組み合わせる）
+ *   画面から番号付きの一覧を受け取り、Gemini に放送順（番号の並び）を考えてもらう
+ *   返すのは「曲3」「ポ1-2」「掛2-1」のような番号の配列。番組表への変換は画面側で行う
+ * ============================================================ */
+function programAi_(req) {
+  auth_(req);
+  const c = req.catalog || {};
+  const cut = function (v, n) { return String(v == null ? '' : v).replace(/[\r\n]+/g, ' ').trim().slice(0, n); };
+  const songs = (Array.isArray(c.songs) ? c.songs : []).slice(0, 300);
+  const pods = (Array.isArray(c.pods) ? c.pods : []).slice(0, 300);
+  const talks = (Array.isArray(c.talks) ? c.talks : []).slice(0, 200);
+  const use = req.use || {};
+  const useSong = use.song !== false && songs.length > 0;
+  const usePod = use.pod !== false && pods.length > 0;
+  const useTalk = use.talk !== false && talks.length > 0;
+  if (!useSong && !usePod && !useTalk) throw apiErr_('組み合わせる曲・ポッドキャスト・掛け合いがありません');
+  const count = Math.max(3, Math.min(100, Math.floor(Number(req.count) || 20)));
+  const theme = safe_(req.theme) || 'おまかせ（聞いていて心地よい流れ）';
+
+  const lines = [];
+  if (useSong) {
+    lines.push('【曲】');
+    songs.forEach(function (x) { lines.push(cut(x.no, 10) + '｜' + cut(x.title, 60) + (x.artist ? '／' + cut(x.artist, 40) : '')); });
+  }
+  if (usePod) {
+    lines.push('【ポッドキャスト（番号はポ番組-話。同じ番組は話の番号順に流すこと）】');
+    pods.forEach(function (x) { lines.push(cut(x.no, 10) + '｜' + cut(x.show, 40) + '／' + cut(x.title, 60) + (x.desc ? '／' + cut(x.desc, 60) : '')); });
+  }
+  if (useTalk) {
+    lines.push('【掛け合い（パーソナリティ2人のトーク1回分）】');
+    talks.forEach(function (x) { lines.push(cut(x.no, 10) + '｜' + cut(x.title, 40) + '／' + cut(x.cast, 30) + '「' + cut(x.line, 50) + '」'); });
+  }
+  const task = 'ラジオ番組の放送順（番組表）を作ってください。\n' +
+    'テーマ・雰囲気：' + theme + '\n' +
+    '項目の数：' + count + ' 件くらい（素材が足りなければ少なくてよい）\n' +
+    '使う種類：' + [useSong ? '曲' : '', usePod ? 'ポッドキャスト' : '', useTalk ? '掛け合い' : ''].filter(String).join('・') + '\n' +
+    '【決まり】\n' +
+    '・下の一覧にある番号だけを使う。番号は一覧の表記のまま（例：曲3、ポ1-2、掛2-1）。\n' +
+    '・同じ番号は2回使わない。\n' +
+    (useTalk ? '・最初はオープニングになりそうな掛け合い、最後はエンディングになりそうな掛け合いにする。掛け合いを2つ以上続けない。\n' : '') +
+    (usePod ? '・ポッドキャストは同じ番組なら話の番号が小さい順に並べる。\n' : '') +
+    '・テーマに合う素材を選び、曲調や話題がなめらかにつながる順番にする。\n' +
+    '・出力は JSON だけ：{"title":"番組のタイトル（20字以内）","comment":"どんな流れにしたかの説明（80字以内）","items":["掛1-1","曲3","ポ1-2", ...]}\n\n' +
+    lines.join('\n');
+  const body = {
+    systemInstruction: { parts: [{ text: 'あなたはラジオ番組の構成作家です。手元の素材から、テーマに沿って聞きごたえのある番組の流れを組み立てます。' }] },
+    contents: [{ role: 'user', parts: [{ text: task }] }],
+    generationConfig: { temperature: 0.8, maxOutputTokens: 4096, responseMimeType: 'application/json' }
+  };
+  const raw = textOf_(gemini_(textModel_(), body)).replace(/```[a-z]*\n?/gi, '').trim();
+  let out = {};
+  try { out = JSON.parse(raw); } catch (e) {
+    const m = raw.match(/\{[\s\S]*\}/);
+    try { out = m ? JSON.parse(m[0]) : {}; } catch (e2) { out = {}; }
+  }
+  let items = Array.isArray(out.items) ? out.items.map(function (x) { return cut(x, 12); }) : [];
+  if (!items.length) items = (raw.match(/(?:曲|ポ|掛)\d+(?:-\d+)?/g) || []);   // JSON にならなかったときの保険
+  if (!items.length) throw apiErr_('番組表を作れませんでした。テーマを変えてもう一度お試しください');
+  return { title: cut(out.title, 30), comment: cut(out.comment, 120), items: items.slice(0, 120) };
 }
 
 /* ============================================================

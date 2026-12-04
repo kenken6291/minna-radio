@@ -1129,3 +1129,15 @@ input[type="range"] { accent-color: var(--magenta); }
 
 /* v1.8.2 番組表のくり返し */
 .cabinet .prog-repeat-row, .cabinet-actions + .prog-repeat-row { margin: -10px 0 14px; padding: 0 4px; font-size: .9rem; }
+
+/* v1.8.3 番組表のポッドキャスト */
+.pg-p { background: rgba(255, 92, 205, .06); box-shadow: 0 0 0 1px rgba(255, 92, 205, .25) inset; }
+.pg-p .pg-no { color: #ff8fdc; }
+
+/* v1.9.0 AIで番組表を作る */
+.prog-ai { margin: 6px 0 12px; padding: 10px 12px; border-radius: 12px; background: rgba(255, 92, 205, .05); box-shadow: 0 0 0 1px rgba(255, 92, 205, .25) inset; }
+.prog-ai summary { cursor: pointer; color: var(--paper); font-weight: 600; margin-bottom: 6px; }
+.prog-ai-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
+.prog-ai-row .field { min-width: 130px; }
+.prog-ai-use { display: flex; flex-wrap: wrap; gap: 4px 14px; padding-bottom: 10px; }
+.prog-ai-result { margin: 8px 0 0; font-size: .85rem; color: var(--paper); line-height: 1.6; }

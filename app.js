@@ -1,5 +1,5 @@
 /**
- * NEON WAVE RADIO - app.js  v1.8.2
+ * NEON WAVE RADIO - app.js  v1.9.0
  * 認証 / プレイヤー / AI DJ（Gemini TTS）/ ラジオエフェクト / ライブルーム
  * v1.1.0：音声ファイル書き出し / 台本の掛け合い / AIとの対話（声変換）/ パーソナリティ管理
  * v1.2.0：楽曲ライブラリ（20セット）/ 台本の保存（50セット）と曲間の放送順
@@ -14,6 +14,9 @@
  * v1.8.0：Geminiモデルの選択（設定 → AIモデル。使えない時は汎用の最新モデルへ自動切替）
  * v1.8.1：フォルダーを選んで曲をまとめてアップロード（ドラッグ＆ドロップ・サブフォルダー対応、音声以外は自動で除外）
  * v1.8.2：番組表を最後まで放送したら、最初から繰り返す（くり返しのオン／オフ・何周目かを表示）
+ * v1.8.3：番組表にポッドキャストを入れる（エピソード「ポ1-2」・番組まるごと「ポ1」・再生リスト「リ1」）
+ * v1.9.0：ポッドキャストは1話100MBまでアップロード可能（分割アップロード・分割ダウンロード）
+ *         AIで番組表を作る（曲・ポッドキャスト・掛け合いをテーマに合わせて Gemini が組み合わせる）
  */
 'use strict';
 (() => {
@@ -61,6 +64,68 @@
       r.onerror = () => rej(new Error('ファイルを読み込めませんでした'));
       r.readAsDataURL(blob);
     });
+  }
+
+  /* ---------- 大きいファイルの分割アップロード／ダウンロード（v1.9.0） ---------- */
+  const MB = 1048576;
+  /** 種類ごとのアップロード上限（MB）：曲 20MB／ポッドキャスト 100MB */
+  const maxUploadMb = (kind) => (kind === 'podcast' ? (CONFIG.MAX_PODCAST_UPLOAD_MB || 100) : CONFIG.MAX_UPLOAD_MB);
+  // 分割サイズは 256KB の倍数にする（Google Drive の決まり）
+  const UP_CHUNK = Math.max(1, Math.round((CONFIG.UPLOAD_CHUNK_MB || 4) * 4)) * 262144;
+  const DOWN_CHUNK = (CONFIG.DOWNLOAD_CHUNK_MB || 8) * MB;
+  const DIRECT_UPLOAD_MAX = (CONFIG.DIRECT_UPLOAD_MB || 8) * MB;   // これ以下は従来どおり1回で送る
+
+  async function apiRetry(action, payload, tries = 3) {
+    for (let n = 1; ; n++) {
+      try { return await api(action, payload); }
+      catch (e) {
+        if (n >= tries || ['AUTH', 'MUST_CHANGE', 'TERMS', 'UPLOAD'].includes(e.code)) throw e;
+        await sleep(1500 * n);
+      }
+    }
+  }
+
+  /** ファイルを分割して Drive に送り、アップロード番号を返す（track_add / track_update に uploadId で渡す） */
+  async function uploadInChunks(blob, { kind, fileName, mimeType, onProgress }) {
+    const b = await api('upload_begin', { kind, fileName, mimeType, size: blob.size });
+    let offset = 0;
+    while (offset < blob.size) {
+      const end = Math.min(blob.size, offset + UP_CHUNK);
+      const base64 = await blobToBase64(blob.slice(offset, end));
+      const d = await apiRetry('upload_chunk', { uploadId: b.uploadId, offset, base64 });
+      offset = d.done ? blob.size : Number(d.next) || end;
+      if (onProgress) onProgress(Math.min(1, offset / blob.size));
+      if (d.done) return b.uploadId;
+    }
+    throw new Error('アップロードを完了できませんでした。もう一度お試しください');
+  }
+
+  /** 登録・差し替え用：ファイルの大きさに合わせて送り方を選び、payload に書き込む */
+  async function attachUpload(payload, file, opts) {
+    if (file.size <= DIRECT_UPLOAD_MAX) { payload.fileBase64 = await blobToBase64(file); return; }
+    payload.uploadId = await uploadInChunks(file, opts);
+  }
+
+  /** Drive の音声を取ってくる（大きいファイルは分割して並行ダウンロード） */
+  async function fetchDriveBlob(fileId, onProgress) {
+    const d = await api('audio_get', { fileId });
+    if (!d.chunked) return new Blob([b64ToBytes(d.base64)], { type: d.mimeType || 'audio/mpeg' });
+    const size = Number(d.size) || 0;
+    const parts = [];
+    for (let o = 0; o < size; o += DOWN_CHUNK) parts.push({ offset: o, length: Math.min(DOWN_CHUNK, size - o) });
+    const bufs = new Array(parts.length);
+    let next = 0, done = 0;
+    const worker = async () => {
+      while (next < parts.length) {
+        const i = next++;
+        const c = await apiRetry('audio_chunk', { fileId, offset: parts[i].offset, length: parts[i].length });
+        bufs[i] = b64ToBytes(c.base64);
+        done++;
+        if (onProgress) onProgress(done / parts.length);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(CONFIG.DOWNLOAD_PARALLEL || 3, parts.length) }, worker));
+    return new Blob(bufs, { type: d.mimeType || 'audio/mpeg' });
   }
 
   let toastTimer = null;
@@ -1005,8 +1070,13 @@
       urlCache.set(fileId, u);
       return u;
     }
-    const d = await api('audio_get', { fileId });
-    const url = URL.createObjectURL(new Blob([b64ToBytes(d.base64)], { type: d.mimeType || 'audio/mpeg' }));
+    const blob = await fetchDriveBlob(fileId, (r) => {
+      const el = $('#pLoading');
+      if (el) el.textContent = r < 1 ? `読み込み中… ${Math.round(r * 100)}%` : '読み込み中…';
+    });
+    const el = $('#pLoading');
+    if (el) el.textContent = '読み込み中…';
+    const url = URL.createObjectURL(blob);
     urlCache.set(fileId, url);
     while (urlCache.size > 4) {
       const [k, v] = urlCache.entries().next().value;
@@ -2218,6 +2288,7 @@
     if (state.plId && !curPl()) state.plId = '';
     if (!state.plId && state.podlists.length) state.plId = state.podlists[0].id;
     renderPodcasts();
+    renderProgram();
   }
 
   function renderPodlistPanel() {
@@ -2570,7 +2641,7 @@
     });
 
     // 追加モーダル
-    $('#maxMb').textContent = CONFIG.MAX_UPLOAD_MB;
+    $('#maxMb').textContent = maxUploadMb(addKind);
     $('#atKind').addEventListener('click', (e) => {
       const b = e.target.closest('[data-kind]');
       if (b) setAddKind(b.dataset.kind);
@@ -2594,6 +2665,9 @@
     $$('#atKind .seg-btn').forEach((b) => b.classList.toggle('is-active', b.dataset.kind === kind));
     $$('[data-kind-only]').forEach((el) => (el.hidden = el.dataset.kindOnly !== kind));
     $('#atTitle').textContent = kind === 'song' ? '曲を追加' : 'エピソードを登録';
+    $('#maxMb').textContent = maxUploadMb(kind);
+    $('#maxMbUnit').textContent = kind === 'podcast' ? '1話' : '1曲';
+    renderPicked();
   }
   function updateAddSource() {
     const src = $('#atSource').value;
@@ -2654,11 +2728,12 @@
   function renderPicked() {
     const box = $('#atPicked');
     box.hidden = !pickedFiles.length && !pickSkipped;
-    const limit = CONFIG.MAX_UPLOAD_MB * 1024 * 1024;
+    const lmb = maxUploadMb(addKind);
+    const limit = lmb * MB;
     const total = pickedFiles.reduce((s, p) => s + p.file.size, 0);
     const big = pickedFiles.filter((p) => p.file.size > limit).length;
-    $('#atPickedSum').textContent = `🎵 ${pickedFiles.length} 曲（${fmtSize(total)}）` +
-      (big ? `／${CONFIG.MAX_UPLOAD_MB}MB超 ${big} 件はとばします` : '') +
+    $('#atPickedSum').textContent = `${addKind === 'podcast' ? '🎧' : '🎵'} ${pickedFiles.length} ${addKind === 'podcast' ? '話' : '曲'}（${fmtSize(total)}）` +
+      (big ? `／${lmb}MB超 ${big} 件はとばします` : '') +
       (pickSkipped ? `／音声以外など ${pickSkipped} 件は除外` : '') +
       (pickedFiles.length > MAX_BULK ? `／※最大 ${MAX_BULK} 件までです` : '');
     $('#atPickedSum').classList.toggle('is-warn', pickedFiles.length > MAX_BULK);
@@ -2776,7 +2851,7 @@
       files.forEach(({ file }) => {
         const mime = audioMime(file);
         if (!mime) { skipped.push(`${file.name}（音声ではありません）`); return; }
-        if (file.size > CONFIG.MAX_UPLOAD_MB * 1024 * 1024) { skipped.push(`${file.name}（${CONFIG.MAX_UPLOAD_MB}MB超）`); return; }
+        if (file.size > maxUploadMb(addKind) * MB) { skipped.push(`${file.name}（${maxUploadMb(addKind)}MB超）`); return; }
         jobs.push({ file, mime, auto: file.name.replace(/\.[^.]+$/, '') });
       });
     } else {
@@ -2810,7 +2885,12 @@
             payload.source = 'drive';
             payload.mimeType = j.mime || audioMime(j.file) || 'audio/mpeg';
             payload.fileName = j.file.name;
-            payload.fileBase64 = await blobToBase64(j.file);
+            const head = multi ? `登録中 ${i + 1}/${jobs.length}` : 'アップロード中';
+            await attachUpload(payload, j.file, {
+              kind: addKind, fileName: j.file.name, mimeType: payload.mimeType,
+              onProgress: (r) => { btn.textContent = `${head}… ${Math.round(r * 100)}%`; }
+            });
+            btn.textContent = `${head}… 登録しています`;
           } else {
             payload.source = src === 'drivelink' ? 'drive' : src;
             payload.url = j.url;
@@ -2888,6 +2968,7 @@
     f.dataset.id = id;
     $('#etTitle').textContent = t.kind === 'podcast' ? 'エピソードを編集' : '曲を編集';
     $$('[data-et-kind]').forEach((el) => (el.hidden = el.dataset.etKind !== t.kind));
+    $$('.et-max-mb').forEach((el) => (el.textContent = maxUploadMb(t.kind)));
     f.title.value = t.title || '';
     f.showName.value = t.showName || '';
     f.artist.value = t.artist || '';
@@ -2933,7 +3014,7 @@
       file = f.file.files[0];
       if (!file) { toast('差し替える音声ファイルを選んでください', true); return; }
       if (!file.type.startsWith('audio/')) { toast('音声ファイルを選んでください', true); return; }
-      if (file.size > CONFIG.MAX_UPLOAD_MB * 1024 * 1024) { toast(`ファイルが大きすぎます（${CONFIG.MAX_UPLOAD_MB}MBまで）`, true); return; }
+      if (file.size > maxUploadMb(old.kind) * MB) { toast(`ファイルが大きすぎます（${maxUploadMb(old.kind)}MBまで）`, true); return; }
       track.source = 'drive';
       track.mimeType = file.type;
       track.fileName = file.name;
@@ -2945,7 +3026,13 @@
     }
     await withBusy($('#etSubmit'), file ? 'アップロード中…' : '保存中…', async () => {
       try {
-        if (file) track.fileBase64 = await blobToBase64(file);
+        if (file) {
+          const sb = $('#etSubmit');
+          await attachUpload(track, file, {
+            kind: old.kind, fileName: file.name, mimeType: file.type,
+            onProgress: (r) => { sb.textContent = `アップロード中… ${Math.round(r * 100)}%`; }
+          });
+        }
         const d = await api('track_update', { track });
         const nt = d.track;
         // 画面の情報をすぐ入れ替える（再生中・プレイリストの表示も）
@@ -2970,7 +3057,7 @@
   }
 
   function bindEditTrack() {
-    $$('.et-max-mb').forEach((el) => (el.textContent = CONFIG.MAX_UPLOAD_MB));
+    $$('.et-max-mb').forEach((el) => (el.textContent = CONFIG.MAX_UPLOAD_MB));   // 開くときに種類ごとの上限に置き換え
     $('#etSource').addEventListener('change', updateEditSource);
     $('#editTrackForm').addEventListener('submit', submitEditTrack);
   }
@@ -3626,8 +3713,7 @@
       getBuffer: async (rate) => {
         let ab;
         if (t.source === 'drive') {
-          const d = await api('audio_get', { fileId: t.fileId });
-          ab = b64ToBytes(d.base64).buffer;
+          ab = await (await fetchDriveBlob(t.fileId)).arrayBuffer();
         } else if (t.source === 'url') {
           try {
             const r = await fetch(t.url);
@@ -4270,9 +4356,24 @@
   }
 
   /* =========================================================
-   *  番組表（曲No と 掛け合いNo の順番で放送）
+   *  番組表（曲No・ポッドキャストNo・掛け合いNo の順番で放送）
+   *  ※ポッドキャストのエピソードも曲と同じ { t: 's', id } で保存（GAS の変更なし）
    * ========================================================= */
   const trackById = (id) => state.tracks.find((t) => t.id === id);
+  /** ポッドキャストの番組（ポッドキャスト画面と同じ並び） */
+  function podShowKeys() {
+    const keys = [];
+    state.tracks.forEach((t) => { if (t.kind === 'podcast' && !keys.includes(showKeyOf(t))) keys.push(showKeyOf(t)); });
+    return keys;
+  }
+  /** エピソードの番号「ポ2-3」＝2番目の番組の EP3 */
+  function podNo(t) {
+    const key = showKeyOf(t);
+    const s = podShowKeys().indexOf(key) + 1;
+    const e = showEpisodes(key).findIndex((x) => x.id === t.id) + 1;
+    return s && e ? `ポ${s}-${e}` : 'ポ';
+  }
+  const progItemsFromTracks = (ts) => ts.map((t) => ({ t: 's', id: t.id }));
   const scriptNo = (sid) => state.scripts.findIndex((x) => x.id === sid) + 1;
   let progSaveTimer = null;
 
@@ -4306,7 +4407,8 @@
   function progLabel(it) {
     if (it.t === 's') {
       const t = trackById(it.id);
-      if (!t) return { ico: '🎵', no: '曲?', title: '（見つからない曲）', sub: '', missing: true };
+      if (!t) return { ico: '🎵', no: '?', title: '（見つからない曲・エピソード）', sub: '', missing: true };
+      if (t.kind === 'podcast') return { ico: '🎧', no: podNo(t), title: t.title, sub: showLabel(showKeyOf(t)), pod: true };
       const no = librarySongs().findIndex((x) => x.id === t.id) + 1;
       return { ico: '🎵', no: no ? `曲${no}` : '曲', title: t.title, sub: trackSubtitle(t) + (no ? '' : '（今のライブラリ外）') };
     }
@@ -4323,12 +4425,15 @@
     const ol = $('#progList');
     if (!ol) return;
     const p = state.program;
-    $('#progCount').textContent = p.length ? `${p.filter((x) => x.t === 's').length}曲・${p.filter((x) => x.t === 'k').length}トーク` : '';
+    const isPod = (x) => { const t = x.t === 's' && trackById(x.id); return !!t && t.kind === 'podcast'; };
+    const nPod = p.filter(isPod).length;
+    $('#progCount').textContent = p.length
+      ? `${p.filter((x) => x.t === 's').length - nPod}曲・${nPod ? nPod + '話・' : ''}${p.filter((x) => x.t === 'k').length}トーク` : '';
     ol.innerHTML = p.length ? p.map((it, i) => {
       const l = progLabel(it);
       const now = state.progMode && i === state.progPos;
       const done = state.progMode && i < state.progPos;
-      return `<li class="pg pg-${it.t}${now ? ' is-now' : ''}${done ? ' is-done' : ''}${l.missing ? ' is-missing' : ''}">
+      return `<li class="pg pg-${l.pod ? 'p' : it.t}${now ? ' is-now' : ''}${done ? ' is-done' : ''}${l.missing ? ' is-missing' : ''}">
         <span class="pg-pos">${i + 1}</span>
         <span class="pg-no">${l.ico} ${esc(l.no)}</span>
         <div class="pg-main"><b>${esc(l.title)}</b><span>${esc(l.sub)}</span></div>
@@ -4339,7 +4444,7 @@
           <button class="icon-btn" data-pgdel="${i}" title="外す" aria-label="外す">✕</button>
         </span>
       </li>`;
-    }).join('') : '<li class="empty">番号を入力するか、右の一覧の「＋」で曲と掛け合いを並べてください</li>';
+    }).join('') : '<li class="empty">番号を入力するか、右の一覧の「＋」で曲・ポッドキャスト・掛け合いを並べてください</li>';
     $('#btnStartProgram').hidden = !p.length;
     renderProgSources();
   }
@@ -4364,9 +4469,32 @@
           <span class="src-no">掛${si + 1}-${bi + 1}</span><span class="src-title">${esc(castLabel(b))}「${esc(b.lines[0].text.slice(0, 20))}」</span></li>`).join('')}</ul>
       </li>`;
     }).join('') : '<li class="empty">台本がありません</li>';
+    renderProgPodSources();
   }
 
-  /** 「曲1, 掛2-1, 曲2」のような番号の並びを番組表にする */
+  /** 番組表に入れるポッドキャスト（番組まるごと「ポ1」・エピソード「ポ1-2」・再生リスト「リ1」） */
+  function renderProgPodSources() {
+    const pl = $('#progPods');
+    if (!pl) return;
+    const keys = podShowKeys();
+    pl.innerHTML = keys.length ? keys.map((key, si) => {
+      const eps = showEpisodes(key);
+      return `<li class="src-script">
+        <div class="src-head"><button class="src-add" data-pshow="${si}" aria-label="ポ${si + 1}を丸ごと追加" title="番組まるごと（聞く順で）追加">＋</button>
+          <span class="src-no">ポ${si + 1}</span><span class="src-title">🎧 ${esc(showLabel(key))}（${eps.length}話）</span></div>
+        <ul>${eps.map((t, ei) => `<li><button class="src-add" data-psong="${esc(t.id)}" aria-label="ポ${si + 1}-${ei + 1}を追加">＋</button>
+          <span class="src-no">ポ${si + 1}-${ei + 1}</span><span class="src-title">${esc(t.title)}</span></li>`).join('')}</ul>
+      </li>`;
+    }).join('') : '<li class="empty">ポッドキャストがありません</li>';
+    const ll = $('#progPls');
+    if (!ll) return;
+    ll.innerHTML = state.podlists.length ? state.podlists.map((l, li) => `
+      <li><button class="src-add" data-ppl="${esc(l.id)}" aria-label="リ${li + 1}を追加" title="再生リストの順番で追加">＋</button>
+        <span class="src-no">リ${li + 1}</span><span class="src-title">📃 ${esc(l.name)}（${plTracks(l).length}話）</span></li>`).join('')
+      : '<li class="empty">再生リストがありません</li>';
+  }
+
+  /** 「曲1, 掛2-1, 曲2, ポ1-3, リ1」のような番号の並びを番組表にする */
   function parseProgramText(text) {
     const songs = librarySongs();
     const items = [], bad = [];
@@ -4375,6 +4503,21 @@
       if (m) {
         const t = songs[Number(m[1]) - 1];
         if (t) items.push({ t: 's', id: t.id }); else bad.push(tok);
+        return;
+      }
+      m = tok.match(/^(?:ポ|ぽ|p|P)(\d+)(?:[-‐−ー―](\d+))?$/);
+      if (m) {
+        const key = podShowKeys()[Number(m[1]) - 1];
+        if (key == null) { bad.push(tok); return; }
+        if (!m[2]) { const q = listenQueue(key); if (q.length) items.push(...progItemsFromTracks(q)); else bad.push(tok); return; }
+        const t = showEpisodes(key)[Number(m[2]) - 1];
+        if (t) items.push({ t: 's', id: t.id }); else bad.push(tok);
+        return;
+      }
+      m = tok.match(/^(?:リ|り|l|L)(\d+)$/);
+      if (m) {
+        const ts = plTracks(state.podlists[Number(m[1]) - 1]);
+        if (ts.length) items.push(...progItemsFromTracks(ts)); else bad.push(tok);
         return;
       }
       m = tok.match(/^(?:掛|掛け合い|k|K|t|T)(\d+)(?:[-‐−ー―](\d+))?$/);
@@ -4387,6 +4530,53 @@
       bad.push(tok);
     });
     return { items, bad };
+  }
+
+  /* ---------- AIで番組表を作る（v1.9.0） ---------- */
+  /** AI に渡す素材の一覧（番号は番組表と同じ表記） */
+  function progAiCatalog() {
+    const songs = librarySongs().slice(0, 300).map((t, i) => ({ no: `曲${i + 1}`, title: t.title, artist: t.source === 'youtube' ? 'YouTube' : (t.artist || '') }));
+    const pods = [];
+    podShowKeys().forEach((key, si) => showEpisodes(key).forEach((t, ei) => {
+      if (pods.length < 300) pods.push({ no: `ポ${si + 1}-${ei + 1}`, show: showLabel(key), title: t.title, desc: (t.description || '').slice(0, 60) });
+    }));
+    const talks = [];
+    state.scripts.forEach((sc, si) => blocksOf(sc).forEach((b, bi) => {
+      if (talks.length < 200) talks.push({ no: `掛${si + 1}-${bi + 1}`, title: sc.title, cast: castLabel(b), line: (b.lines[0] && b.lines[0].text || '').slice(0, 50) });
+    }));
+    return { songs, pods, talks };
+  }
+
+  async function makeProgramAi(btn) {
+    const use = { song: $('#paiSong').checked, pod: $('#paiPod').checked, talk: $('#paiTalk').checked };
+    const catalog = progAiCatalog();
+    if (!use.song) catalog.songs = [];
+    if (!use.pod) catalog.pods = [];
+    if (!use.talk) catalog.talks = [];
+    if (!catalog.songs.length && !catalog.pods.length && !catalog.talks.length) {
+      toast('組み合わせる素材がありません（曲・ポッドキャスト・掛け合いを登録するか、チェックを入れてください）', true);
+      return;
+    }
+    const msg = $('#paiResult');
+    await withBusy(btn, 'AIが組み立て中…', async () => {
+      try {
+        const d = await api('program_ai', { theme: $('#paiTheme').value.trim(), count: Number($('#paiCount').value) || 20, use, catalog });
+        const { items, bad } = parseProgramText((d.items || []).join(','));
+        // 同じ項目の重複は1回にまとめる
+        const seen = new Set();
+        const uniq = items.filter((it) => { const k = it.t === 's' ? 's:' + it.id : `k:${it.sid}:${it.b}`; if (seen.has(k)) return false; seen.add(k); return true; });
+        if (!uniq.length) { toast('AIの番組表に使える番号がありませんでした。もう一度お試しください', true); return; }
+        if (state.program.length && !confirm(`AIが ${uniq.length} 件の番組表を作りました${d.title ? `（「${d.title}」）` : ''}。\n今の番組表と置き換えますか？`)) return;
+        stopProgram();
+        state.program = uniq.slice(0, 300);
+        programChanged();
+        const ol = $('#progList');
+        if (ol) ol.scrollTop = 0;
+        msg.hidden = false;
+        msg.textContent = `🤖 ${d.title ? '「' + d.title + '」 ' : ''}${d.comment || ''}${bad.length ? `（使えない番号 ${bad.length} 件はとばしました）` : ''}`;
+        toast(`AIが ${uniq.length} 件の番組表を作りました`);
+      } catch (e) { toast(e.message, true); }
+    });
   }
 
   /** 交互に並べるときに使う掛け合いブロックの一覧
@@ -4558,6 +4748,8 @@
         ? `${r.songs}曲・${r.talks}トークで並べました（掛け合いが足りない所は曲が続きます）`
         : `${r.songs}曲・${r.talks}トークを交互に並べました`, r.talks < r.songs + 1);
     });
+    $('#btnProgAi').addEventListener('click', (e) => makeProgramAi(e.currentTarget));
+    $('#paiTheme').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); makeProgramAi($('#btnProgAi')); } });
     $('#btnProgClear').addEventListener('click', () => {
       if (!state.program.length || !confirm('番組表をクリアしますか？')) return;
       state.program = [];
@@ -4578,9 +4770,20 @@
     $('#progSources').addEventListener('click', (e) => {
       const s = e.target.closest('[data-psong]');
       const k = e.target.closest('[data-ptalk]');
-      if (!s && !k) return;
+      const sh = e.target.closest('[data-pshow]');
+      const pl = e.target.closest('[data-ppl]');
+      if (!s && !k && !sh && !pl) return;
       if (state.program.length >= 300) { toast('番組表は300件までです', true); return; }
-      state.program.push(s ? { t: 's', id: s.dataset.psong } : { t: 'k', sid: k.dataset.ptalk, b: Number(k.dataset.pb) });
+      if (sh || pl) {
+        // 番組まるごと（聞く順）・再生リスト（リストの順）を1話ずつ並べる
+        const ts = sh ? listenQueue(podShowKeys()[Number(sh.dataset.pshow)]) : plTracks(plById(pl.dataset.ppl));
+        if (!ts.length) { toast('入れられるエピソードがありません', true); return; }
+        const room = 300 - state.program.length;
+        state.program = state.program.concat(progItemsFromTracks(ts.slice(0, room)));
+        toast(ts.length > room ? `${room}話を追加しました（番組表は300件までです）` : `${ts.length}話を追加しました`, ts.length > room);
+      } else {
+        state.program.push(s ? { t: 's', id: s.dataset.psong } : { t: 'k', sid: k.dataset.ptalk, b: Number(k.dataset.pb) });
+      }
       programChanged();
       const ol = $('#progList');
       ol.scrollTop = ol.scrollHeight;
@@ -5009,12 +5212,14 @@
           const buf = await talkSessionBuffer();
           const [ch] = await renderTo(buf, 44100, 1);
           const blob = await NWRExport.encode('mp3', { channels: [ch], sampleRate: 44100, bitrate: 128 });
-          if (blob.size > CONFIG.MAX_UPLOAD_MB * 1048576) throw new Error(`会話が長すぎます（${CONFIG.MAX_UPLOAD_MB}MBまで）。書き出して保存してください`);
+          if (blob.size > maxUploadMb('podcast') * MB) throw new Error(`会話が長すぎます（${maxUploadMb('podcast')}MBまで）。書き出して保存してください`);
           const desc = cv.turns.map((t) => `${personaById(t.persona).name}：${t.text}`).join('\n').slice(0, 500);
-          const d = await api('track_add', {
+          const payload = {
             kind: 'podcast', source: 'drive', title: title.trim().slice(0, 80), showName: 'AIと対話',
-            description: desc, mimeType: 'audio/mpeg', fileName: safeFileName(title) + '.mp3', fileBase64: await blobToBase64(blob)
-          });
+            description: desc, mimeType: 'audio/mpeg', fileName: safeFileName(title) + '.mp3'
+          };
+          await attachUpload(payload, blob, { kind: 'podcast', fileName: payload.fileName, mimeType: 'audio/mpeg' });
+          const d = await api('track_add', payload);
           toast(d.message + '（ポッドキャストに追加）');
           await loadTracks();
         } catch (err) { toast(err.message, true); }
